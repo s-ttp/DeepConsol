@@ -1,0 +1,41 @@
+name: Installer
+
+# End-to-end test of ops/bootstrap.sh on fresh distros (systemd containers).
+# Slow (~5–10 min per distro), so it only runs when the installer changes,
+# or on demand from the Actions tab.
+on:
+  pull_request:
+    paths: ["ops/**", ".github/workflows/installer.yml"]
+  push:
+    branches: [main]
+    paths: ["ops/**", ".github/workflows/installer.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Install on ${{ matrix.distro }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [debian12, ubuntu2204, ubuntu2404, alma8, alma9]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ops/bootstrap.sh in a fresh ${{ matrix.distro }} container
+        run: ops/test/installer-test.sh ${{ matrix.distro }}
+        env:
+          LOG_DIR: ${{ runner.temp }}/installer-test
+      - name: Upload install log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-log-${{ matrix.distro }}
+          path: ${{ runner.temp }}/installer-test/*.log

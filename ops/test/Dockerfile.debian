@@ -1,0 +1,10 @@
+# Systemd-enabled Debian/Ubuntu image for ops/test/installer-test.sh.
+ARG BASE=debian:12
+FROM ${BASE}
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq \
+ && apt-get install -y -qq systemd systemd-sysv sudo curl ca-certificates iproute2 procps >/dev/null \
+ && apt-get clean \
+ && useradd -m -s /bin/bash dev && echo 'dev ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/dev
+STOPSIGNAL SIGRTMIN+3
+CMD ["/lib/systemd/systemd"]

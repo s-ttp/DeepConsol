@@ -58,8 +58,8 @@ troubleshooting table.
 ## Development setup
 
 You need **Node.js ≥ 20**, **PostgreSQL 15 with `pgvector` and `pg_trgm`**, and
-**Redis**. The quickest way to get all of them on a Debian/Ubuntu VM is the
-installer (`./ops/bootstrap.sh`, see the README). For day-to-day development
+**Redis**. The quickest way to get all of them on a Debian/Ubuntu or RHEL-family
+(8/9) VM is the installer (`./ops/bootstrap.sh`, see the README). For day-to-day development
 you can then run the services in watch mode instead of through systemd:
 
 ```bash
@@ -147,8 +147,28 @@ request runs [CI](.github/workflows/ci.yml):
 | Build & test | `npm ci`, builds all four workspaces (including the Next.js type check), `npm test` |
 | Shell scripts | `shellcheck` on `ops/*.sh` |
 | Secret scan | `gitleaks` over the full history. Known fake test values are listed in `.gitleaksignore`. |
+| Installer *(only when `ops/` changes)* | Full install with `ops/bootstrap.sh` on 5 distros, see below |
 
 All jobs must pass before merging.
+
+### Installer tests
+
+Changes to `ops/` also run [`installer.yml`](.github/workflows/installer.yml),
+which installs DeepConsol from scratch with `ops/bootstrap.sh` on **Debian 12,
+Ubuntu 22.04, Ubuntu 24.04, AlmaLinux 8 and AlmaLinux 9**. Each install runs in
+a container with systemd. It then checks:
+
+- that an admin can log in through nginx over HTTPS;
+- that every service is enabled and running;
+- that Redis requires its password.
+
+Run the same test locally (needs Docker with privileged containers, ~2 GB free
+RAM, and 5–10 minutes per distro):
+
+```bash
+ops/test/installer-test.sh alma9 debian12      # or no arguments for all five
+DOCKER="sudo docker" ops/test/installer-test.sh alma8
+```
 
 ---
 
@@ -191,5 +211,8 @@ expect a careful review and include tests.
 - **Installer** (`ops/`).
   - Scripts run with `sudo` on people's servers. They must fail fast, be
     safe to re-run, and never print secrets.
+  - They support two OS families (Debian/Ubuntu and RHEL 8/9). Test changes
+    on both with `ops/test/installer-test.sh` (see
+    [Installer tests](#installer-tests)), or describe how you tested.
 
 Thank you for helping make AI assistance safer for network engineers!
