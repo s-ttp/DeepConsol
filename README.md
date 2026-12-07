@@ -1,6 +1,7 @@
 # DeepConsol
 
 [![CI](https://github.com/s-ttp/DeepConsol/actions/workflows/ci.yml/badge.svg)](https://github.com/s-ttp/DeepConsol/actions/workflows/ci.yml)
+[![Installer](https://github.com/s-ttp/DeepConsol/actions/workflows/installer.yml/badge.svg)](https://github.com/s-ttp/DeepConsol/actions/workflows/installer.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **Smart SSH/Telnet terminal with embedded AI Co-pilot for Network Engineers.**
@@ -443,7 +444,8 @@ deepconsol/
     ├── install.sh               # build + migrate + (re)start + health check; used for updates
     ├── publish.sh               # push to GitHub with a short-lived token
     ├── nginx/deepconsol.conf    # TLS reverse proxy site
-    └── systemd/*.service        # api / worker / web units
+    ├── systemd/*.service        # api / worker / web units
+    └── test/                    # installer tests: fresh install on Debian, Ubuntu, AlmaLinux (see CONTRIBUTING)
 ```
 
 ### Developer scripts
