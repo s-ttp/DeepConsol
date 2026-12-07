@@ -9,17 +9,23 @@
 #   4. Drop nginx site config + systemd units
 #   5. Reload nginx, enable + start services
 #
-# Pre-reqs (already done by initial setup):
-#   - Postgres 15 with pgvector + pg_trgm extensions
-#   - Redis 7 (host-native)
-#   - Nginx
-#   - Self-signed cert under /etc/ssl/deepconsol/
-#   - /var/lib/deepconsol owned by sttp
-#   - /home/sttp/deepconsol/.env populated
+# Pre-reqs (ops/bootstrap.sh sets these up):
+#   - PostgreSQL 15+ with pgvector + pg_trgm, Redis, Nginx, Node.js >= 20
+#   - TLS cert under /etc/ssl/deepconsol/
+#   - /var/lib/deepconsol owned by the user running this script
+#   - <checkout>/.env populated
+#
+# Works on Debian/Ubuntu (nginx sites-available/sites-enabled) and the RHEL
+# family (nginx conf.d, SELinux). Run as a normal user with sudo, not root.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
+
+if [ "$(id -u)" -eq 0 ]; then
+  echo "ERROR: don't run this as root — the services run as the invoking user. Use a normal user with sudo." >&2
+  exit 1
+fi
 
 echo "==> [1/5] Installing npm dependencies ($ROOT)"
 npm ci --no-audit --no-fund
@@ -35,11 +41,38 @@ node apps/api/dist/db/migrate.js
 node apps/api/dist/db/seed.js
 
 echo "==> [4/5] Installing nginx site + systemd units (and node symlink)"
-if [ ! -e /usr/local/bin/node ]; then
-  sudo ln -sf "$(command -v node)" /usr/local/bin/node
+# The units run /usr/local/bin/node. Point it at the node used for this build,
+# unless it's a real (non-symlink) install — then it must itself be >= 20.
+NODE_BIN="$(command -v node)"
+if [ ! -e /usr/local/bin/node ] || [ -L /usr/local/bin/node ]; then
+  [ "$(readlink -f /usr/local/bin/node 2>/dev/null)" = "$(readlink -f "$NODE_BIN")" ] \
+    || sudo ln -sfn "$NODE_BIN" /usr/local/bin/node
+elif [ "$(/usr/local/bin/node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 20 ]; then
+  echo "ERROR: /usr/local/bin/node is $(/usr/local/bin/node -v 2>/dev/null || echo unknown) (not a symlink), but the services need Node >= 20." >&2
+  exit 1
 fi
-sudo install -m 644 ops/nginx/deepconsol.conf /etc/nginx/sites-available/deepconsol.conf
-sudo ln -sfn /etc/nginx/sites-available/deepconsol.conf /etc/nginx/sites-enabled/deepconsol.conf
+
+# Nginx layout: Debian/Ubuntu include sites-enabled/; the RHEL family (and
+# nginx.org packages) include conf.d/*.conf only.
+if [ -d /etc/nginx/sites-enabled ] && grep -rqs 'sites-enabled' /etc/nginx/nginx.conf /etc/nginx/conf.d/; then
+  NGINX_SITE=/etc/nginx/sites-available/deepconsol.conf
+  sudo install -m 644 ops/nginx/deepconsol.conf "$NGINX_SITE"
+  sudo ln -sfn "$NGINX_SITE" /etc/nginx/sites-enabled/deepconsol.conf
+else
+  NGINX_SITE=/etc/nginx/conf.d/deepconsol.conf
+  sudo install -m 644 ops/nginx/deepconsol.conf "$NGINX_SITE"
+fi
+echo "    nginx site: ${NGINX_SITE}"
+
+# SELinux (RHEL family): let nginx proxy to the app's local ports, and give the
+# files we wrote their default labels.
+if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" != "Disabled" ]; then
+  if [ "$(getsebool httpd_can_network_connect 2>/dev/null | awk '{print $NF}')" != "on" ]; then
+    echo "    SELinux: enabling httpd_can_network_connect (nginx → 127.0.0.1:3002/5001/5002)"
+    sudo setsebool -P httpd_can_network_connect 1
+  fi
+  sudo restorecon -R "$NGINX_SITE" /etc/ssl/deepconsol 2>/dev/null || true
+fi
 
 # Render the systemd units for THIS checkout: substitute the hardcoded
 # /home/sttp/deepconsol path and sttp user/group with the actual ROOT and the
@@ -60,7 +93,9 @@ sudo systemctl enable deepconsol-api deepconsol-worker deepconsol-web
 # restart (not `enable --now`, which is a no-op for already-running units) so a
 # redeploy actually loads the freshly built code.
 sudo systemctl restart deepconsol-api deepconsol-worker deepconsol-web
-sudo systemctl reload nginx || sudo systemctl restart nginx
+# RHEL doesn't enable nginx at install time; enable it so it survives reboots.
+sudo systemctl enable nginx >/dev/null 2>&1 || true
+sudo systemctl reload nginx 2>/dev/null || sudo systemctl restart nginx
 
 echo "==> Health check (waiting up to 60s for services to come up)"
 # Each check: label, curl args. A unit that crash-loops or never binds fails here
