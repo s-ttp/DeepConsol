@@ -8,8 +8,9 @@ Type=simple
 User=sttp
 Group=sttp
 WorkingDirectory=/home/sttp/deepconsol/apps/worker
-EnvironmentFile=/home/sttp/deepconsol/.env
-ExecStart=/usr/local/bin/node /home/sttp/deepconsol/apps/worker/dist/worker.js
+# Node reads .env itself (--env-file), not systemd: on SELinux systems (RHEL
+# family) systemd may not read files in home directories (user_home_t).
+ExecStart=/usr/local/bin/node --env-file=/home/sttp/deepconsol/.env /home/sttp/deepconsol/apps/worker/dist/worker.js
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
