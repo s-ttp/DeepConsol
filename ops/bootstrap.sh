@@ -302,6 +302,12 @@ install_pkgs_rhel() {
     note "Adding the PostgreSQL (PGDG) repository…"
     sudo dnf -y install "https://download.postgresql.org/pub/repos/yum/reporpms/EL-${EL_MAJOR}-$(uname -m)/pgdg-redhat-repo-latest.noarch.rpm"
   fi
+  # PGDG's repo URLs use $releasever_major.$releasever_minor. Oracle Linux
+  # doesn't define a minor release version, which leaves "rhel-10.-x86_64";
+  # there, use PGDG's major-version path (rhel-10-x86_64), kept current too.
+  if ! rpm -q --provides --whatprovides system-release 2>/dev/null | grep -q 'releasever_minor'; then
+    sudo sed -i 's/\$releasever_major\.\$releasever_minor/$releasever_major/g' /etc/yum.repos.d/pgdg-*.repo
+  fi
   # EL8/9: hide AppStream's postgresql module so it can't shadow the PGDG
   # packages. (EL10 has no modules, and its package names don't clash.)
   if ver_below "$EL_MAJOR" 10; then sudo dnf -qy module disable postgresql; fi
