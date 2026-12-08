@@ -2,9 +2,13 @@
 # DeepConsol one-shot bootstrap — first-time setup on a fresh Linux host.
 #
 # Supported (package installation):
-#   - Debian 12, Ubuntu 22.04 / 24.04                         (apt)
-#   - RHEL, Rocky Linux, AlmaLinux, Oracle Linux 8 and 9      (dnf)
+#   - Debian 12 / 13, Ubuntu 22.04 / 24.04 / 26.04             (apt)
+#   - RHEL, Rocky Linux, AlmaLinux, Oracle Linux 8, 9 and 10  (dnf)
+# Older releases (Debian 11, Ubuntu 20.04) are refused: their PostgreSQL is too
+# old and the PostgreSQL project no longer publishes packages for them.
 # Any other distro: install the prerequisites yourself and run with SKIP_PKG=1.
+# One-line install from GitHub (clones the repo, then runs this script):
+#   curl -fsSL https://raw.githubusercontent.com/s-ttp/DeepConsol/main/ops/get.sh | bash
 #
 # Idempotent: safe to re-run. For a plain rebuild/redeploy after pulling code,
 # use ops/install.sh (this script calls it at the end).
@@ -12,7 +16,7 @@
 # What it does:
 #   0. Pre-flight checks (OS, user, ports, Node version, Redis plan) — fails
 #      fast, before anything on the host is changed
-#   1. Install prerequisites (Node 20, PostgreSQL + pgvector, Redis, Nginx)
+#   1. Install prerequisites (Node 22, PostgreSQL + pgvector, Redis/Valkey, Nginx)
 #   2. Generate .env with strong random secrets — ONLY if .env doesn't exist
 #   3. Create the Postgres role + database + extensions (vector, pg_trgm) and
 #      verify the app can log in
@@ -25,6 +29,8 @@
 #                             # use an existing Redis instead of installing one
 #   PG_VERSION=16             # RHEL family: PostgreSQL major to install from
 #                             # the PostgreSQL (PGDG) repo (default 16)
+#   NODE_MAJOR=22             # Node.js major to install when node is missing
+#                             # or older than 20 (default 22)
 #   SKIP_PKG=1                # skip package installation (deps already present)
 #   SKIP_NODE=1               # never replace the system Node.js (must already be >= 20)
 #   SKIP_FIREWALL=1           # don't open TCP 443 in firewalld / ufw
@@ -71,12 +77,13 @@ detect_host() {
 }
 
 # ── OS detection ─────────────────────────────────────────────────────────────
-OS_ID=""; OS_LIKE=""; OS_VER=""; OS_NAME="unknown OS"
+OS_ID=""; OS_LIKE=""; OS_VER=""; OS_NAME="unknown OS"; OS_UBUNTU_CODENAME=""
 if [ -r /etc/os-release ]; then
   OS_ID="$(. /etc/os-release; echo "${ID:-}")"
   OS_LIKE="$(. /etc/os-release; echo "${ID_LIKE:-}")"
   OS_VER="$(. /etc/os-release; echo "${VERSION_ID:-}")"
   OS_NAME="$(. /etc/os-release; echo "${PRETTY_NAME:-${ID:-unknown}}")"
+  OS_UBUNTU_CODENAME="$(. /etc/os-release; echo "${UBUNTU_CODENAME:-}")"
 fi
 EL_MAJOR="${OS_VER%%.*}"
 case "$OS_ID" in
@@ -89,8 +96,18 @@ case "$OS_ID" in
       *) OS_FAMILY=unknown ;;
     esac ;;
 esac
-# Service / config names that differ between the families.
-if [ "$OS_FAMILY" = "rhel" ]; then REDIS_SERVICE=redis; else REDIS_SERVICE=redis-server; fi
+# True if version $1 (e.g. "11", "20.04") has a major number below $2.
+# Unknown/empty versions (Debian testing, derivatives) are not "below".
+ver_below() { [[ "$1" =~ ^[0-9]+ ]] && [ "${BASH_REMATCH[0]}" -lt "$2" ]; }
+
+NODE_MAJOR="${NODE_MAJOR:-22}"
+# Redis package/service per OS. RHEL 10 ships Valkey (a Redis-compatible fork)
+# instead of Redis.
+REDIS_PKGS=(redis-server redis-tools); REDIS_SERVICE=redis-server
+if [ "$OS_FAMILY" = "rhel" ]; then
+  if ver_below "$OS_VER" 10; then REDIS_PKGS=(redis); REDIS_SERVICE=redis
+  else REDIS_PKGS=(valkey); REDIS_SERVICE=valkey; fi
+fi
 
 PUBLIC_HOST="${APP_PUBLIC_HOST:-$(detect_host)}"
 HAVE_ENV=0; [ -f .env ] && HAVE_ENV=1
@@ -105,17 +122,28 @@ note "OS: ${OS_NAME} (family: ${OS_FAMILY})"
 command -v sudo >/dev/null 2>&1 || die "sudo is required."
 
 if [ "${SKIP_PKG:-0}" != "1" ]; then
+  TOO_OLD=0
+  case "$OS_ID" in
+    debian) ver_below "$OS_VER" 12 && TOO_OLD=1 ;;
+    ubuntu) ver_below "$OS_VER" 22 && TOO_OLD=1 ;;
+  esac
+  case "$OS_UBUNTU_CODENAME" in xenial|bionic|focal) TOO_OLD=1 ;; esac
   case "$OS_FAMILY" in
-    debian) ;;
+    debian)
+      [ "$TOO_OLD" = "0" ] || die "${OS_NAME} is too old for automatic installation (needs Debian 12+ or Ubuntu 22.04+).
+       It has no pgvector package for its PostgreSQL, and the PostgreSQL project no longer
+       publishes packages for it. This release is also past its end of support.
+       Upgrade the OS, or install Node 20+, PostgreSQL 14+ with pgvector, Redis and Nginx
+       yourself and re-run with SKIP_PKG=1. Nothing has been changed." ;;
     rhel)
       case "$EL_MAJOR" in
-        8|9) ;;
-        *) die "${OS_NAME}: only RHEL-family 8 and 9 are supported for automatic installation.
-       Install Node 20+, PostgreSQL 15+ with pgvector, Redis and Nginx yourself, then run with SKIP_PKG=1." ;;
+        8|9|10) ;;
+        *) die "${OS_NAME}: only RHEL-family 8, 9 and 10 are supported for automatic installation.
+       Install Node 20+, PostgreSQL 14+ with pgvector, Redis and Nginx yourself, then run with SKIP_PKG=1." ;;
       esac ;;
     *) die "${OS_NAME} isn't supported for automatic package installation
-       (supported: Debian/Ubuntu, RHEL/Rocky/AlmaLinux/Oracle Linux 8–9).
-       Install Node 20+, PostgreSQL 15+ with pgvector, Redis and Nginx yourself, then re-run with
+       (supported: Debian 12+/Ubuntu 22.04+, RHEL/Rocky/AlmaLinux/Oracle Linux 8–10).
+       Install Node 20+, PostgreSQL 14+ with pgvector, Redis and Nginx yourself, then re-run with
        SKIP_PKG=1 (and REDIS_URL=… for your Redis)." ;;
   esac
 fi
@@ -128,7 +156,7 @@ if ! command -v node >/dev/null 2>&1 || [ "$(node_major)" -lt 20 ]; then
     die "Node.js >= 20 is required (found: ${CURRENT_NODE}) and SKIP_NODE/SKIP_PKG is set. Install Node 20+ first."
   fi
   INSTALL_NODE=1
-  if [ "$OS_FAMILY" = "rhel" ]; then HOW="the AppStream module nodejs:20 (dnf)"; else HOW="Node 20 from NodeSource"; fi
+  if [ "$OS_FAMILY" = "rhel" ]; then HOW="Node ${NODE_MAJOR} from AppStream (dnf)"; else HOW="Node ${NODE_MAJOR} from NodeSource"; fi
   warn "System Node.js is ${CURRENT_NODE}; it will be REPLACED system-wide with ${HOW}."
   warn "Other apps on this host using the system node will be affected. Set SKIP_NODE=1 to abort instead."
 fi
@@ -197,8 +225,8 @@ apt_get() {
 install_pkgs_debian() {
   apt_get update
   if [ "$INSTALL_NODE" = "1" ]; then
-    note "Installing Node.js 20 (NodeSource)…"
-    curl -fsSL https://deb.nodesource.com/setup_20.x | sudo env "${APT_ENV[@]}" bash -
+    note "Installing Node.js ${NODE_MAJOR} (NodeSource)…"
+    curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | sudo env "${APT_ENV[@]}" bash -
     apt_get install nodejs
   fi
   apt_get install postgresql postgresql-contrib nginx openssl curl
@@ -206,6 +234,8 @@ install_pkgs_debian() {
   # on most Debian/Ubuntu releases — add that repo if the distro lacks it.
   local pg_major
   pg_major="$(psql -V | grep -oE '[0-9]+' | head -1)"
+  [ "$pg_major" -ge 14 ] || die "PostgreSQL ${pg_major} is installed, but DeepConsol needs 14 or newer.
+       Upgrade PostgreSQL (e.g. from apt.postgresql.org), then re-run."
   if ! apt_get install "postgresql-${pg_major}-pgvector"; then
     note "pgvector not in the distro repos — adding apt.postgresql.org…"
     apt_get install postgresql-common
@@ -215,7 +245,7 @@ install_pkgs_debian() {
   fi
   sudo systemctl enable --now postgresql
   if [ "$REDIS_MODE" = "install" ]; then
-    apt_get install redis-server redis-tools
+    apt_get install "${REDIS_PKGS[@]}"
   fi
 }
 
@@ -227,10 +257,18 @@ install_pkgs_rhel() {
   command -v openssl >/dev/null 2>&1 || pkgs+=(openssl)
   sudo dnf -y install "${pkgs[@]}"
   if [ "$INSTALL_NODE" = "1" ]; then
-    note "Installing Node.js 20 (AppStream module nodejs:20)…"
-    sudo dnf -y module reset nodejs
-    sudo dnf -y module enable nodejs:20
+    if ver_below "$EL_MAJOR" 10; then
+      note "Installing Node.js ${NODE_MAJOR} (AppStream module nodejs:${NODE_MAJOR})…"
+      sudo dnf -y module reset nodejs
+      sudo dnf -y module enable "nodejs:${NODE_MAJOR}"
+    else
+      note "Installing Node.js from AppStream…"   # EL10 has no module streams
+    fi
     sudo dnf -y install nodejs
+    # The nodejs:22+ module streams ship npm as a separate package.
+    command -v npm >/dev/null 2>&1 || sudo dnf -y install npm
+    [ "$(node_major)" -ge 20 ] || die "The installed Node.js is $(node -v 2>/dev/null || echo missing); DeepConsol needs 20+."
+    command -v npm >/dev/null 2>&1 || die "npm is missing after installing Node.js; install it (dnf install npm) and re-run."
   fi
 
   # PostgreSQL + pgvector. RHEL's own PostgreSQL has no pgvector package, so
@@ -249,8 +287,9 @@ install_pkgs_rhel() {
     note "Adding the PostgreSQL (PGDG) repository…"
     sudo dnf -y install "https://download.postgresql.org/pub/repos/yum/reporpms/EL-${EL_MAJOR}-$(uname -m)/pgdg-redhat-repo-latest.noarch.rpm"
   fi
-  # Hide AppStream's postgresql module so it can't shadow the PGDG packages.
-  sudo dnf -qy module disable postgresql
+  # EL8/9: hide AppStream's postgresql module so it can't shadow the PGDG
+  # packages. (EL10 has no modules, and its package names don't clash.)
+  if ver_below "$EL_MAJOR" 10; then sudo dnf -qy module disable postgresql; fi
   sudo dnf -y install "postgresql${PG_MAJOR}-server" "postgresql${PG_MAJOR}-contrib" "pgvector_${PG_MAJOR}" \
     || die "Could not install PostgreSQL ${PG_MAJOR} + pgvector_${PG_MAJOR} from PGDG."
   if ! sudo test -f "/var/lib/pgsql/${PG_MAJOR}/data/PG_VERSION"; then
@@ -260,13 +299,13 @@ install_pkgs_rhel() {
   sudo systemctl enable --now "postgresql-${PG_MAJOR}"
 
   if [ "$REDIS_MODE" = "install" ]; then
-    sudo dnf -y install redis
+    sudo dnf -y install "${REDIS_PKGS[@]}"
   fi
 }
 
 if [ "${SKIP_PKG:-0}" = "1" ]; then
   note "Skipping package installation (SKIP_PKG=1)."
-  note "Ensure Node>=20, PostgreSQL 15+ (+pgvector +pg_trgm), Redis, Nginx and openssl are installed."
+  note "Ensure Node>=20, PostgreSQL 14+ (+pgvector +pg_trgm), Redis, Nginx and openssl are installed."
 else
   "install_pkgs_${OS_FAMILY}"
 fi
@@ -275,8 +314,8 @@ fi
 if [ "$REDIS_MODE" = "install" ]; then
   REDIS_PASS="$(openssl rand -hex 24)"
   REDIS_CONF=""
-  for c in /etc/redis/redis.conf /etc/redis.conf; do sudo test -f "$c" && { REDIS_CONF="$c"; break; }; done
-  [ -n "$REDIS_CONF" ] || die "Redis config not found (/etc/redis/redis.conf or /etc/redis.conf)."
+  for c in /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf; do sudo test -f "$c" && { REDIS_CONF="$c"; break; }; done
+  [ -n "$REDIS_CONF" ] || die "Redis config not found (/etc/redis/redis.conf, /etc/redis.conf or /etc/valkey/valkey.conf)."
   # "bind 127.0.0.1" works on every Redis version (the "-::1" form needs 6.2+).
   sudo sed -i -E 's/^bind .*/bind 127.0.0.1/' "$REDIS_CONF"
   if sudo grep -qE '^#?[[:space:]]*requirepass ' "$REDIS_CONF"; then
@@ -328,13 +367,15 @@ if [[ "$r_rest" == *@* ]]; then r_auth="${r_rest%@*}"; r_rest="${r_rest##*@}"; f
 r_hostport="${r_rest%%/*}"; r_host="${r_hostport%:*}"; r_port="${r_hostport##*:}"
 [ "$r_port" = "$r_hostport" ] && r_port=6379
 r_pass="${r_auth#*:}"
-if command -v redis-cli >/dev/null 2>&1; then
+REDIS_CLI=""
+for c in redis-cli valkey-cli; do command -v "$c" >/dev/null 2>&1 && { REDIS_CLI="$c"; break; }; done
+if [ -n "$REDIS_CLI" ]; then
   # REDISCLI_AUTH keeps the password out of the process list. Only set it when
   # there is a password: an empty one makes redis-cli send AUTH "" and fail.
   if [ -n "$r_pass" ]; then
-    reply="$(REDISCLI_AUTH="$r_pass" redis-cli -h "$r_host" -p "$r_port" ping 2>&1 || true)"
+    reply="$(REDISCLI_AUTH="$r_pass" VALKEYCLI_AUTH="$r_pass" "$REDIS_CLI" -h "$r_host" -p "$r_port" ping 2>&1 || true)"
   else
-    reply="$(redis-cli -h "$r_host" -p "$r_port" ping 2>&1 || true)"
+    reply="$("$REDIS_CLI" -h "$r_host" -p "$r_port" ping 2>&1 || true)"
   fi
   [ "$reply" = "PONG" ] || die "Redis at ${r_host}:${r_port} (REDIS_URL in .env) did not answer PING: ${reply}"
   if [ -n "$r_pass" ]; then note "Redis reachable (password accepted)."
@@ -342,7 +383,7 @@ if command -v redis-cli >/dev/null 2>&1; then
 else
   timeout 3 bash -c ">/dev/tcp/${r_host}/${r_port}" 2>/dev/null \
     || die "Cannot connect to Redis at ${r_host}:${r_port} (from REDIS_URL in .env)."
-  note "Redis port reachable (redis-cli not installed; auth not verified)."
+  note "Redis port reachable (no redis-cli/valkey-cli; auth not verified)."
 fi
 
 # Pull the DB password back out of .env (works for generated or pre-existing files).
