@@ -57,7 +57,7 @@ troubleshooting table.
 
 ## Development setup
 
-You need **Node.js ≥ 20**, **PostgreSQL 14+ with `pgvector` and `pg_trgm`**, and
+You need **Node.js ≥ 20.6**, **PostgreSQL 14+ with `pgvector` and `pg_trgm`**, and
 **Redis**. The quickest way to get all of them on a Debian/Ubuntu or RHEL-family
 (8–10) VM is the installer (`./ops/bootstrap.sh`, see the README). For day-to-day development
 you can then run the services in watch mode instead of through systemd:
@@ -147,7 +147,7 @@ request runs [CI](.github/workflows/ci.yml):
 | Build & test | `npm ci`, builds all four workspaces (including the Next.js type check), `npm test` |
 | Shell scripts | `shellcheck` on `ops/*.sh` |
 | Secret scan | `gitleaks` over the full history. Known fake test values are listed in `.gitleaksignore`. |
-| Installer *(only when `ops/` changes)* | Full install on 8 distros, the one-line installer, and refusal of 2 too-old releases, see below |
+| Installer *(only when `ops/` changes)* | Full install on 11 distros, the one-line installer, and 3 refusal cases, see below |
 
 All jobs must pass before merging.
 
@@ -155,8 +155,10 @@ All jobs must pass before merging.
 
 Changes to `ops/` also run [`installer.yml`](.github/workflows/installer.yml),
 which installs DeepConsol from scratch with `ops/bootstrap.sh` on **Debian
-12 and 13, Ubuntu 22.04, 24.04 and 26.04, and AlmaLinux 8, 9 and 10** (standing
-in for the whole RHEL family). Each install runs in a container with systemd. It
+12 and 13, Ubuntu 22.04, 24.04 and 26.04, AlmaLinux 8, 9 and 10, Rocky Linux 10,
+Oracle Linux 10, and RHEL 10** (Red Hat's UBI 10 image: real RHEL user space;
+its free repos lack Valkey, so the test image takes only that package from
+AlmaLinux 10). Each install runs in a container with systemd. It
 then checks:
 
 - that an admin can log in through nginx over HTTPS;
@@ -169,8 +171,14 @@ Two more kinds of target:
 - **`get-ubuntu2404`** pipes `ops/get.sh` into `bash` on a machine without
   git, the way the README's one-line install does. It clones a git repository
   made from the files under test, not GitHub.
-- **`debian11`, `ubuntu2004`** must be *refused* in pre-flight, with nothing
-  installed or written.
+- **`debian11`, `ubuntu2004`** (too old) and **`rhel10-unregistered`** (RHEL
+  with no repositories, as before `subscription-manager register`) must be
+  *refused* in pre-flight with the right message, with nothing installed or
+  written.
+
+Containers can't run SELinux or firewalld. For SELinux, check new file
+locations and accesses against the real policy (for example with `sesearch`
+from `setools-console`), or test on a RHEL-family VM in enforcing mode.
 
 Run the same test locally (needs Docker with privileged containers, ~2 GB free
 RAM, and 5–10 minutes per distro):

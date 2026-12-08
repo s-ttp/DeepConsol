@@ -10,8 +10,10 @@
 #
 # Targets:
 #   install:  debian12 debian13 ubuntu2204 ubuntu2404 ubuntu2604 alma8 alma9 alma10
-#   refuse:   debian11 ubuntu2004   (too old: bootstrap must stop in pre-flight
-#                                    and leave the system unchanged)
+#             rhel10 (Red Hat UBI 10: real RHEL user space) rocky10 oracle10
+#   refuse:   debian11 ubuntu2004   (too old) and rhel10-unregistered (RHEL
+#             with no repos, as before subscription-manager register): bootstrap
+#             must stop in pre-flight with the right message, changing nothing
 #   one-line: get-ubuntu2404        (ops/get.sh piped into bash, cloning a git
 #                                    repo built from the files under test)
 # Needs Docker with privileged containers (systemd runs as PID 1 inside), about
@@ -29,12 +31,19 @@ declare -A BASE=(
   [debian12]=debian:12 [debian13]=debian:13
   [ubuntu2204]=ubuntu:22.04 [ubuntu2404]=ubuntu:24.04 [ubuntu2604]=ubuntu:26.04
   [alma8]=almalinux/8-init [alma9]=almalinux/9-init [alma10]=almalinux/10-init
+  [rhel10]=registry.access.redhat.com/ubi10/ubi-init [rocky10]=rockylinux/rockylinux:10 [oracle10]=oraclelinux:10
   [debian11]=debian:11 [ubuntu2004]=ubuntu:20.04
-  [get-ubuntu2404]=ubuntu:24.04
+  [get-ubuntu2404]=ubuntu:24.04 [rhel10-unregistered]=registry.access.redhat.com/ubi10/ubi-init
 )
-declare -A MODE=( [debian11]=refuse [ubuntu2004]=refuse [get-ubuntu2404]=get )
+declare -A MODE=( [debian11]=refuse [ubuntu2004]=refuse [rhel10-unregistered]=refuse [get-ubuntu2404]=get )
+# refuse targets: the message bootstrap must stop with, and any setup first.
+declare -A EXPECT=(
+  [debian11]="too old for automatic installation" [ubuntu2004]="too old for automatic installation"
+  [rhel10-unregistered]="probably not registered with Red Hat"
+)
+declare -A PREP=( [rhel10-unregistered]="rm -f /etc/yum.repos.d/*.repo" )
 DISTROS=("$@")
-[ ${#DISTROS[@]} -gt 0 ] || DISTROS=(debian12 debian13 ubuntu2204 ubuntu2404 ubuntu2604 alma8 alma9 alma10 debian11 ubuntu2004 get-ubuntu2404)
+[ ${#DISTROS[@]} -gt 0 ] || DISTROS=(debian12 debian13 ubuntu2204 ubuntu2404 ubuntu2604 alma8 alma9 alma10 rhel10 rocky10 oracle10 debian11 ubuntu2004 rhel10-unregistered get-ubuntu2404)
 
 SRC_TAR="$LOG_DIR/src.tar"
 git ls-files -co --exclude-standard -z | tar --null -T - -cf "$SRC_TAR"
@@ -86,7 +95,7 @@ declare -A RESULT
 for d in "${DISTROS[@]}"; do
   base="${BASE[$d]:-}"; [ -n "$base" ] || { echo "unknown target: $d" >&2; exit 2; }
   mode="${MODE[$d]:-install}"
-  case "$base" in almalinux/*) fam=el ;; *) fam=debian ;; esac
+  case "$base" in almalinux/*|rockylinux/*|oraclelinux:*|*/ubi*) fam=el ;; *) fam=debian ;; esac
   img="deepconsol-installer-test:$d"; name="deepconsol-installer-test-$d"; log="$LOG_DIR/$d.log"
   echo "=== $d (${base}, ${mode}) — log: $log"
   if [ "$mode" = refuse ]; then
@@ -95,6 +104,7 @@ for d in "${DISTROS[@]}"; do
     # a pass-through sudo are enough.
     $DOCKER run --rm -d --name "$name" "$base" sleep 3600 >/dev/null
     $DOCKER exec "$name" sh -c 'useradd -m -s /bin/bash dev && printf "#!/bin/sh\nexec \"\$@\"\n" >/usr/local/bin/sudo && chmod 755 /usr/local/bin/sudo'
+    [ -z "${PREP[$d]:-}" ] || $DOCKER exec "$name" sh -c "${PREP[$d]}"
   else
     if ! $DOCKER build -q -f "ops/test/Dockerfile.$fam" --build-arg "BASE=${base}" -t "$img" ops/test >"$log" 2>&1; then
       echo "  image build FAILED; last lines:"; tail -5 "$log" | sed 's/^/    /'
@@ -137,8 +147,8 @@ for d in "${DISTROS[@]}"; do
     elif $DOCKER exec -u dev -e APPDIR="$app" "$name" bash -c "$VERIFY" | tee -a "$log"; then RESULT[$d]=PASS
     else RESULT[$d]=FAIL; fi
   elif [ "$mode" = refuse ]; then
-    if grep -q "too old for automatic installation" "$log" && $DOCKER exec "$name" bash -c "$UNCHANGED" | tee -a "$log"; then
-      echo "  refused as expected: $(grep -m1 'too old' "$log" | sed 's/\x1b\[[0-9;]*m//g; s/^ERROR: //')"
+    if grep -q "${EXPECT[$d]}" "$log" && $DOCKER exec "$name" bash -c "$UNCHANGED" | tee -a "$log"; then
+      echo "  refused as expected: $(grep -m1 -B1 "${EXPECT[$d]}" "$log" | tr -s ' \n' ' ' | sed 's/\x1b\[[0-9;]*m//g; s/ERROR: //')"
       RESULT[$d]=PASS
     else
       echo "  bootstrap failed, but not with the expected refusal; last lines:"; tail -15 "$log" | sed 's/^/    /'

@@ -36,8 +36,12 @@ jobs:
           - alma8
           - alma9
           - alma10
+          - rhel10          # Red Hat UBI 10: real RHEL user space
+          - rocky10
+          - oracle10
           - debian11        # must be refused (too old)
           - ubuntu2004      # must be refused (too old)
+          - rhel10-unregistered  # must be refused (no repos: not registered)
           - get-ubuntu2404  # one-line installer (ops/get.sh | bash)
     steps:
       - uses: actions/checkout@v4

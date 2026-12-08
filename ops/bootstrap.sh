@@ -32,7 +32,7 @@
 #   NODE_MAJOR=22             # Node.js major to install when node is missing
 #                             # or older than 20 (default 22)
 #   SKIP_PKG=1                # skip package installation (deps already present)
-#   SKIP_NODE=1               # never replace the system Node.js (must already be >= 20)
+#   SKIP_NODE=1               # never replace the system Node.js (must already be >= 20.6)
 #   SKIP_FIREWALL=1           # don't open TCP 443 in firewalld / ufw
 #   CHECK_ONLY=1              # run the pre-flight checks only, change nothing
 #
@@ -66,7 +66,8 @@ is_private_ip() {
   [[ "$1" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|127\.|169\.254\.|f[cd]|fe80:) ]]
 }
 
-node_major() { node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
+# DeepConsol needs Node >= 20.6 (the services use node --env-file).
+node_ok() { node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>20||(a===20&&b>=6)?0:1)' 2>/dev/null; }
 
 # First global address of this host (hostname -I isn't installed everywhere).
 detect_host() {
@@ -133,27 +134,41 @@ if [ "${SKIP_PKG:-0}" != "1" ]; then
       [ "$TOO_OLD" = "0" ] || die "${OS_NAME} is too old for automatic installation (needs Debian 12+ or Ubuntu 22.04+).
        It has no pgvector package for its PostgreSQL, and the PostgreSQL project no longer
        publishes packages for it. This release is also past its end of support.
-       Upgrade the OS, or install Node 20+, PostgreSQL 14+ with pgvector, Redis and Nginx
+       Upgrade the OS, or install Node 20.6+, PostgreSQL 14+ with pgvector, Redis and Nginx
        yourself and re-run with SKIP_PKG=1. Nothing has been changed." ;;
     rhel)
       case "$EL_MAJOR" in
         8|9|10) ;;
         *) die "${OS_NAME}: only RHEL-family 8, 9 and 10 are supported for automatic installation.
-       Install Node 20+, PostgreSQL 14+ with pgvector, Redis and Nginx yourself, then run with SKIP_PKG=1." ;;
-      esac ;;
+       Install Node 20.6+, PostgreSQL 14+ with pgvector, Redis and Nginx yourself, then run with SKIP_PKG=1." ;;
+      esac
+      # Packages come from the BaseOS/AppStream repos. Red Hat Enterprise Linux
+      # only has them once the system is registered; catch that here instead of
+      # failing halfway through with a dnf error.
+      if ! sudo dnf -q repolist --enabled 2>/dev/null | grep -qi appstream; then
+        if [ "$OS_ID" = "rhel" ]; then
+          die "No AppStream repository is enabled. This RHEL system is probably not registered with Red Hat.
+       Register it and re-run, e.g.:
+         sudo subscription-manager register        # or: rhc connect
+       then check with: sudo dnf repolist   (BaseOS and AppStream must be listed). Nothing has been changed."
+        else
+          die "No AppStream repository is enabled (sudo dnf repolist). Enable your distribution's BaseOS and
+       AppStream repositories and re-run. Nothing has been changed."
+        fi
+      fi ;;
     *) die "${OS_NAME} isn't supported for automatic package installation
        (supported: Debian 12+/Ubuntu 22.04+, RHEL/Rocky/AlmaLinux/Oracle Linux 8–10).
-       Install Node 20+, PostgreSQL 14+ with pgvector, Redis and Nginx yourself, then re-run with
+       Install Node 20.6+, PostgreSQL 14+ with pgvector, Redis and Nginx yourself, then re-run with
        SKIP_PKG=1 (and REDIS_URL=… for your Redis)." ;;
   esac
 fi
 
-# Node: DeepConsol needs >= 20. Upgrading replaces the SYSTEM-WIDE node.
+# Node: DeepConsol needs >= 20.6. Upgrading replaces the SYSTEM-WIDE node.
 INSTALL_NODE=0
-if ! command -v node >/dev/null 2>&1 || [ "$(node_major)" -lt 20 ]; then
+if ! command -v node >/dev/null 2>&1 || ! node_ok; then
   CURRENT_NODE="$(node -v 2>/dev/null || echo none)"
   if [ "${SKIP_NODE:-0}" = "1" ] || [ "${SKIP_PKG:-0}" = "1" ]; then
-    die "Node.js >= 20 is required (found: ${CURRENT_NODE}) and SKIP_NODE/SKIP_PKG is set. Install Node 20+ first."
+    die "Node.js >= 20.6 is required (found: ${CURRENT_NODE}) and SKIP_NODE/SKIP_PKG is set. Install Node 20.6+ first."
   fi
   INSTALL_NODE=1
   if [ "$OS_FAMILY" = "rhel" ]; then HOW="Node ${NODE_MAJOR} from AppStream (dnf)"; else HOW="Node ${NODE_MAJOR} from NodeSource"; fi
@@ -267,7 +282,7 @@ install_pkgs_rhel() {
     sudo dnf -y install nodejs
     # The nodejs:22+ module streams ship npm as a separate package.
     command -v npm >/dev/null 2>&1 || sudo dnf -y install npm
-    [ "$(node_major)" -ge 20 ] || die "The installed Node.js is $(node -v 2>/dev/null || echo missing); DeepConsol needs 20+."
+    node_ok || die "The installed Node.js is $(node -v 2>/dev/null || echo missing); DeepConsol needs 20.6+."
     command -v npm >/dev/null 2>&1 || die "npm is missing after installing Node.js; install it (dnf install npm) and re-run."
   fi
 
@@ -305,7 +320,7 @@ install_pkgs_rhel() {
 
 if [ "${SKIP_PKG:-0}" = "1" ]; then
   note "Skipping package installation (SKIP_PKG=1)."
-  note "Ensure Node>=20, PostgreSQL 14+ (+pgvector +pg_trgm), Redis, Nginx and openssl are installed."
+  note "Ensure Node>=20.6, PostgreSQL 14+ (+pgvector +pg_trgm), Redis, Nginx and openssl are installed."
 else
   "install_pkgs_${OS_FAMILY}"
 fi

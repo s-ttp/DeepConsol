@@ -7,11 +7,12 @@ Type=simple
 User=sttp
 Group=sttp
 WorkingDirectory=/home/sttp/deepconsol/apps/web
-EnvironmentFile=/home/sttp/deepconsol/.env
 Environment=NODE_ENV=production
 Environment=PORT=3002
 Environment=HOSTNAME=127.0.0.1
-ExecStart=/usr/local/bin/node /home/sttp/deepconsol/node_modules/next/dist/bin/next start -p 3002 -H 127.0.0.1
+# Node reads .env itself (--env-file), not systemd: on SELinux systems (RHEL
+# family) systemd may not read files in home directories (user_home_t).
+ExecStart=/usr/local/bin/node --env-file=/home/sttp/deepconsol/.env /home/sttp/deepconsol/node_modules/next/dist/bin/next start -p 3002 -H 127.0.0.1
 Restart=on-failure
 RestartSec=3
 StandardOutput=journal

@@ -177,7 +177,7 @@ next section.
 
 The script installs whatever is missing: **Node.js 22**, **PostgreSQL 14+ with
 pgvector + pg_trgm**, **Redis** (or **Valkey** on RHEL 10), **Nginx** and
-**openssl**. An existing Node.js 20 or newer is kept. Where each comes from
+**openssl**. An existing Node.js 20.6 or newer is kept. Where each comes from
 depends on the OS:
 
 | | Debian / Ubuntu | RHEL family 8 / 9 | RHEL family 10 |
@@ -284,9 +284,9 @@ Set these as environment variables before running (or prefix the command):
 | `APP_PUBLIC_HOST` | Public IP or DNS name users connect to (default: first local IP) |
 | `REDIS_URL` | Use an existing Redis instead of installing one, e.g. `redis://:password@127.0.0.1:6379/2`. Required when 6379 is already taken. |
 | `PG_VERSION` | RHEL family: PostgreSQL major version to install from PGDG (default `16`). Ignored if a PGDG PostgreSQL is already installed. |
-| `NODE_MAJOR` | Node.js major version to install when Node is missing or older than 20 (default `22`) |
+| `NODE_MAJOR` | Node.js major version to install when Node is missing or older than 20.6 (default `22`) |
 | `SKIP_PKG=1` | Skip all package installation (dependencies are already present) |
-| `SKIP_NODE=1` | Never replace the system Node.js; abort if it's older than 20 |
+| `SKIP_NODE=1` | Never replace the system Node.js; abort if it's older than 20.6 |
 | `SKIP_FIREWALL=1` | Don't open TCP 443 in firewalld / ufw |
 | `CHECK_ONLY=1` | Run the pre-flight checks only and change nothing |
 
@@ -318,7 +318,7 @@ with the wrong host, edit `APP_PUBLIC_HOST`, `APP_PUBLIC_URL` and
 `CORS_ALLOWED_ORIGINS` in `.env`, delete `/etc/ssl/deepconsol/server.{crt,key}`
 so the certificate is regenerated, and re-run the script.
 
-**Other apps need the system Node.js.** If the host's Node is older than 20 and
+**Other apps need the system Node.js.** If the host's Node is older than 20.6 and
 other software depends on it, run with `SKIP_NODE=1`. The script will stop
 instead of upgrading it, and you can install Node 22 another way (for example
 with `nvm`).
@@ -331,7 +331,9 @@ keep AppStream PostgreSQL, change its `pg_hba.conf` `host` lines from `ident` to
 `scram-sha-256`; the script's login check tells you if this is needed.
 
 **SELinux (RHEL family).** Leave it enforcing. The installer turns on the one
-boolean nginx needs (`httpd_can_network_connect`). If pages return 502, check
+boolean nginx needs (`httpd_can_network_connect`). The services read `.env`
+through Node (`node --env-file`), not systemd's `EnvironmentFile=`, because
+SELinux doesn't let systemd read files in home directories. If pages return 502, check
 `sudo ausearch -m avc -ts recent`.
 
 **Nginx already serves other sites.** DeepConsol adds its own site
@@ -376,9 +378,10 @@ new build is actually loaded, and runs the same health check. It never touches
 | `The app can't log in to PostgreSQL as 'deepconsol'` | `pg_hba.conf` uses `ident`/`peer` for TCP connections (RHEL AppStream default). Change the `host` lines for `127.0.0.1/32` and `::1/128` to `scram-sha-256`, reload PostgreSQL, re-run. |
 | `Don't run this as root` | Create or use a normal user with `sudo` rights and run the script as that user. |
 | `isn't supported for automatic package installation` | Install the prerequisites yourself and re-run with `SKIP_PKG=1` (and `REDIS_URL=…`). |
-| `is too old for automatic installation` | Debian 11 / Ubuntu 20.04 or older. Upgrade the OS (recommended), or provide PostgreSQL 14+ with pgvector, Node 20+, Redis and Nginx yourself and use `SKIP_PKG=1`. |
+| `No AppStream repository is enabled` / `not registered with Red Hat` | Register the RHEL system (`sudo subscription-manager register` or `sudo rhc connect`) so `sudo dnf repolist` shows BaseOS and AppStream, then re-run. |
+| `is too old for automatic installation` | Debian 11 / Ubuntu 20.04 or older. Upgrade the OS (recommended), or provide PostgreSQL 14+ with pgvector, Node 20.6+, Redis and Nginx yourself and use `SKIP_PKG=1`. |
 | `DeepConsol is already installed in <dir>` (one-line installer) | Re-run with `DEEPCONSOL_DIR=<dir>` to update that install. |
-| `Node.js >= 20 is required ... SKIP_NODE` | Install Node 20+ yourself, or run without `SKIP_NODE` to let the script upgrade it. |
+| `Node.js >= 20.6 is required ... SKIP_NODE` | Install Node 20.6+ yourself, or run without `SKIP_NODE` to let the script upgrade it. |
 | `Redis ... did not answer PING` | `REDIS_URL` in `.env` is wrong or that Redis requires a password. Fix `.env` and re-run. |
 | `Health check FAILED` | The script prints the last 40 log lines. For more: `sudo journalctl -u deepconsol-api -n 200`. |
 | Browser can't connect | Open TCP 443 in the cloud security group (the script handles firewalld/ufw), and check that `APP_PUBLIC_HOST` is an address users can reach. RHEL: a 502 page usually means SELinux; see Common scenarios. |

@@ -10,7 +10,7 @@
 #   5. Reload nginx, enable + start services
 #
 # Pre-reqs (ops/bootstrap.sh sets these up):
-#   - PostgreSQL 14+ with pgvector + pg_trgm, Redis, Nginx, Node.js >= 20
+#   - PostgreSQL 14+ with pgvector + pg_trgm, Redis, Nginx, Node.js >= 20.6
 #   - TLS cert under /etc/ssl/deepconsol/
 #   - /var/lib/deepconsol owned by the user running this script
 #   - <checkout>/.env populated
@@ -42,13 +42,13 @@ node apps/api/dist/db/seed.js
 
 echo "==> [4/5] Installing nginx site + systemd units (and node symlink)"
 # The units run /usr/local/bin/node. Point it at the node used for this build,
-# unless it's a real (non-symlink) install — then it must itself be >= 20.
+# unless it's a real (non-symlink) install — then it must itself be >= 20.6.
 NODE_BIN="$(command -v node)"
 if [ ! -e /usr/local/bin/node ] || [ -L /usr/local/bin/node ]; then
   [ "$(readlink -f /usr/local/bin/node 2>/dev/null)" = "$(readlink -f "$NODE_BIN")" ] \
     || sudo ln -sfn "$NODE_BIN" /usr/local/bin/node
-elif [ "$(/usr/local/bin/node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 20 ]; then
-  echo "ERROR: /usr/local/bin/node is $(/usr/local/bin/node -v 2>/dev/null || echo unknown) (not a symlink), but the services need Node >= 20." >&2
+elif ! /usr/local/bin/node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>20||(a===20&&b>=6)?0:1)' 2>/dev/null; then
+  echo "ERROR: /usr/local/bin/node is $(/usr/local/bin/node -v 2>/dev/null || echo unknown) (not a symlink), but the services need Node >= 20.6." >&2
   exit 1
 fi
 
