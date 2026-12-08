@@ -121,26 +121,40 @@ DeepConsol puts the AI next to the terminal, and inside your controls.
 - **Full audit trail.** Auth, users/groups, credentials, terminal sessions,
   document lifecycle, RAG queries, chat and safe-copy, with redacted metadata
   only.
-- **One-command install.** `ops/bootstrap.sh` checks for conflicts, installs
-  everything, generates secrets, and health-checks the result.
+- **One-command install.** A single `curl … | bash` line downloads the app,
+  checks for conflicts, installs everything, generates secrets, and
+  health-checks the result.
 
 ---
 
 ## Quick start
 
-On a fresh **Debian / Ubuntu** or **RHEL / Rocky / AlmaLinux / Oracle Linux 8–9** VM, as a normal user with `sudo` (not root):
+On a fresh **Debian 12/13**, **Ubuntu 22.04/24.04/26.04** or **RHEL / Rocky /
+AlmaLinux / Oracle Linux 8–10** server, as a normal user with `sudo` (not root),
+run this one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/s-ttp/DeepConsol/main/ops/get.sh | APP_PUBLIC_HOST=<public-ip-or-dns> bash
+```
+
+It downloads DeepConsol into `~/DeepConsol` (installing `git` if needed), then
+runs the installer, which asks no questions. Put options such as
+`APP_PUBLIC_HOST` **before `bash`**, not before `curl`. To read the script
+first, download it with `curl -fsSLO …/ops/get.sh`, then run `bash get.sh`.
+
+Prefer to clone it yourself? This is equivalent:
 
 ```bash
 git clone https://github.com/s-ttp/DeepConsol.git deepconsol
 cd deepconsol
-
 CHECK_ONLY=1 ./ops/bootstrap.sh                 # optional: dry-run the pre-flight checks
 APP_PUBLIC_HOST=<public-ip-or-dns> ./ops/bootstrap.sh
 ```
 
 Then open `https://<public-ip-or-dns>/` and accept the self-signed certificate.
 Log in as `admin@deepconsol.local`; the password is `SEED_ADMIN_PASSWORD` in
-`deepconsol/.env`. Add an AI provider key under **Admin → LLM Config**.
+`.env` inside the install directory. Add an AI provider key under
+**Admin → LLM Config**.
 
 The full walkthrough, options, common scenarios and troubleshooting are in the
 next section.
@@ -153,7 +167,7 @@ next section.
 
 | | Requirement |
 |---|---|
-| **OS** | **Debian 12**, **Ubuntu 22.04 / 24.04**, or the **RHEL family 8 / 9** (RHEL, Rocky Linux, AlmaLinux, Oracle Linux). Other distros: install the prerequisites yourself and use `SKIP_PKG=1`. |
+| **OS** | **Debian 12 / 13**, **Ubuntu 22.04 / 24.04 / 26.04**, or the **RHEL family 8 / 9 / 10** (RHEL, Rocky Linux, AlmaLinux, Oracle Linux). All are tested on every installer change. **Debian 11 and Ubuntu 20.04 are refused** before anything is changed: no pgvector package exists for their PostgreSQL, the PostgreSQL project no longer publishes packages for them, and both are past end of support. Other distros: install the prerequisites yourself and use `SKIP_PKG=1`. |
 | **Size** | 2 vCPU / **4 GB RAM** (the web build is the peak), about **2 GB disk** for the app and dependencies, plus space for uploaded documents |
 | **Access** | A normal user with `sudo` (the script refuses to run as root). The services run as this user, from wherever you clone the repo. |
 | **Network in** | TCP **443** open to your users. The script opens it in **firewalld** or **ufw** if one is active; open it in any cloud security group yourself. |
@@ -161,17 +175,18 @@ next section.
 | **Free local ports** | 443 (or nginx already using it), 3002, 5001, 5002, and 6379 if the script installs Redis |
 | **AI keys** *(optional)* | A key for Gemini, OpenAI or Anthropic for chat, and a Gemini key for embeddings. Everything else works without them; AI panels show "not configured". |
 
-The script installs whatever is missing: **Node.js 20**, **PostgreSQL +
-pgvector + pg_trgm**, **Redis**, **Nginx** and **openssl**. Where each comes
-from depends on the OS:
+The script installs whatever is missing: **Node.js 22**, **PostgreSQL 14+ with
+pgvector + pg_trgm**, **Redis** (or **Valkey** on RHEL 10), **Nginx** and
+**openssl**. An existing Node.js 20 or newer is kept. Where each comes from
+depends on the OS:
 
-| | Debian / Ubuntu | RHEL family 8 / 9 |
-|---|---|---|
-| Node.js 20 | NodeSource | AppStream module `nodejs:20` |
-| PostgreSQL + pgvector | Distro PostgreSQL; pgvector from `apt.postgresql.org` if the distro lacks it | **PGDG** repo (`postgresql16-server` + `pgvector_16`; RHEL's own PostgreSQL has no pgvector). Version set by `PG_VERSION`, default 16. |
-| Redis | `redis-server` | `redis` |
-| Nginx site | `sites-available/` + `sites-enabled/` | `conf.d/` |
-| Extra | — | SELinux: `httpd_can_network_connect` on (lets nginx reach the app); firewalld: `https` allowed |
+| | Debian / Ubuntu | RHEL family 8 / 9 | RHEL family 10 |
+|---|---|---|---|
+| Node.js 22 (`NODE_MAJOR`) | NodeSource | AppStream module `nodejs:22` | AppStream `nodejs` |
+| PostgreSQL + pgvector | Distro PostgreSQL (15 on Debian 12, 17 on Debian 13, 14/16/18 on Ubuntu); pgvector from `apt.postgresql.org` if the distro lacks it | **PGDG** repo (`postgresql16-server` + `pgvector_16`; RHEL's own PostgreSQL has no pgvector). Version set by `PG_VERSION`, default 16. | same as 8 / 9 |
+| Redis | `redis-server` | `redis` | **`valkey`** (RHEL 10 replaced Redis with this compatible fork) |
+| Nginx site | `sites-available/` + `sites-enabled/` | `conf.d/` | `conf.d/` |
+| Extra | — | SELinux: `httpd_can_network_connect` on (lets nginx reach the app); firewalld: `https` allowed | same as 8 / 9 |
 
 ### 2. Get the code
 
@@ -179,6 +194,9 @@ from depends on the OS:
 git clone https://github.com/s-ttp/DeepConsol.git deepconsol
 cd deepconsol
 ```
+
+(The one-line installer in [Quick start](#quick-start) does this step and
+step 4 for you. You can still pass `CHECK_ONLY=1` to it for the dry run.)
 
 ### 3. Dry run (recommended)
 
@@ -215,7 +233,7 @@ The script runs these steps and **stops at the first failure**:
 | Step | What happens |
 |---|---|
 | 0 · Pre-flight | OS, user, port, Node and Redis checks (as above), before anything is changed |
-| 1 · Packages | Node 20, PostgreSQL + **pgvector**, Nginx, Redis (sources per OS in the table above). RHEL family: also initialises the PostgreSQL data directory. |
+| 1 · Packages | Node 22, PostgreSQL + **pgvector**, Nginx, Redis/Valkey (sources per OS in the table above). RHEL family: also initialises the PostgreSQL data directory. |
 | 2 · Secrets | Configures a local Redis (**loopback only, generated password**), then writes `.env` (mode 600) with random JWT secret, vault key, DB password, Redis password and admin password. An existing `.env` is never overwritten. |
 | 3 · Database | Creates the `deepconsol` role and database plus the `vector` / `pg_trgm` extensions, then **logs in as the app would** (password over `127.0.0.1`) so a wrong `pg_hba.conf` fails here, not after the build. Any SQL error aborts. |
 | 4 · Files & firewall | `/var/lib/deepconsol`, `/var/log/deepconsol`, a 10-year self-signed certificate in `/etc/ssl/deepconsol/`, and TCP 443 opened in firewalld/ufw if active |
@@ -266,10 +284,24 @@ Set these as environment variables before running (or prefix the command):
 | `APP_PUBLIC_HOST` | Public IP or DNS name users connect to (default: first local IP) |
 | `REDIS_URL` | Use an existing Redis instead of installing one, e.g. `redis://:password@127.0.0.1:6379/2`. Required when 6379 is already taken. |
 | `PG_VERSION` | RHEL family: PostgreSQL major version to install from PGDG (default `16`). Ignored if a PGDG PostgreSQL is already installed. |
+| `NODE_MAJOR` | Node.js major version to install when Node is missing or older than 20 (default `22`) |
 | `SKIP_PKG=1` | Skip all package installation (dependencies are already present) |
 | `SKIP_NODE=1` | Never replace the system Node.js; abort if it's older than 20 |
 | `SKIP_FIREWALL=1` | Don't open TCP 443 in firewalld / ufw |
 | `CHECK_ONLY=1` | Run the pre-flight checks only and change nothing |
+
+The one-line installer (`ops/get.sh`) passes all of these through, and adds:
+
+| Variable | Effect |
+|---|---|
+| `DEEPCONSOL_DIR` | Where to put the checkout (default `~/DeepConsol`) |
+| `DEEPCONSOL_REF` | Branch or tag to install (default `main`) |
+| `DEEPCONSOL_REPO` | Git URL to clone from, e.g. your fork |
+
+Running it again updates the checkout (fast-forward only) and re-runs the
+installer. If DeepConsol is already installed in another directory, it stops
+and tells you to pass `DEEPCONSOL_DIR=<that directory>` instead of creating a
+second copy.
 
 ### Common scenarios
 
@@ -288,7 +320,7 @@ so the certificate is regenerated, and re-run the script.
 
 **Other apps need the system Node.js.** If the host's Node is older than 20 and
 other software depends on it, run with `SKIP_NODE=1`. The script will stop
-instead of upgrading it, and you can install Node 20 another way (for example
+instead of upgrading it, and you can install Node 22 another way (for example
 with `nvm`).
 
 **RHEL with PostgreSQL already installed from AppStream.** RHEL's own
@@ -321,7 +353,7 @@ another site also listens on 443 as the catch-all, set a real `server_name` in
 | TLS certificate | `/etc/ssl/deepconsol/` |
 | Uploaded documents / logs | `/var/lib/deepconsol/` / `/var/log/deepconsol/` |
 | Database | PostgreSQL database and role `deepconsol` (RHEL family: PGDG PostgreSQL, service `postgresql-16`, data in `/var/lib/pgsql/16/data`) |
-| Redis | Local Redis (`redis-server` / `redis` service) on loopback with a password, unless you passed `REDIS_URL` |
+| Redis | Local Redis (`redis-server` / `redis` service; RHEL 10: `valkey`) on loopback with a password, unless you passed `REDIS_URL` |
 
 ### Updating
 
@@ -344,6 +376,8 @@ new build is actually loaded, and runs the same health check. It never touches
 | `The app can't log in to PostgreSQL as 'deepconsol'` | `pg_hba.conf` uses `ident`/`peer` for TCP connections (RHEL AppStream default). Change the `host` lines for `127.0.0.1/32` and `::1/128` to `scram-sha-256`, reload PostgreSQL, re-run. |
 | `Don't run this as root` | Create or use a normal user with `sudo` rights and run the script as that user. |
 | `isn't supported for automatic package installation` | Install the prerequisites yourself and re-run with `SKIP_PKG=1` (and `REDIS_URL=…`). |
+| `is too old for automatic installation` | Debian 11 / Ubuntu 20.04 or older. Upgrade the OS (recommended), or provide PostgreSQL 14+ with pgvector, Node 20+, Redis and Nginx yourself and use `SKIP_PKG=1`. |
+| `DeepConsol is already installed in <dir>` (one-line installer) | Re-run with `DEEPCONSOL_DIR=<dir>` to update that install. |
 | `Node.js >= 20 is required ... SKIP_NODE` | Install Node 20+ yourself, or run without `SKIP_NODE` to let the script upgrade it. |
 | `Redis ... did not answer PING` | `REDIS_URL` in `.env` is wrong or that Redis requires a password. Fix `.env` and re-run. |
 | `Health check FAILED` | The script prints the last 40 log lines. For more: `sudo journalctl -u deepconsol-api -n 200`. |
@@ -365,7 +399,7 @@ cd /tmp && sudo -u postgres dropdb deepconsol && sudo -u postgres dropuser deepc
 sudo rm -rf /var/lib/deepconsol /var/log/deepconsol /etc/ssl/deepconsol
 ```
 
-This leaves the packages (Node, PostgreSQL, Redis, Nginx), the firewall rule for
+This leaves the packages (Node, PostgreSQL, Redis/Valkey, Nginx), the firewall rule for
 443 and the SELinux boolean in place. Delete the cloned directory last; it
 contains `.env`.
 
@@ -440,6 +474,7 @@ deepconsol/
 ├── packages/
 │   └── shared/                  # browser-safe: types, sanitizer, risk classifier, playbooks
 └── ops/
+    ├── get.sh                   # one-line installer: clone/update, then run bootstrap.sh
     ├── bootstrap.sh             # first-time install on a fresh host (start here)
     ├── install.sh               # build + migrate + (re)start + health check; used for updates
     ├── publish.sh               # push to GitHub with a short-lived token

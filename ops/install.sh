@@ -10,7 +10,7 @@
 #   5. Reload nginx, enable + start services
 #
 # Pre-reqs (ops/bootstrap.sh sets these up):
-#   - PostgreSQL 15+ with pgvector + pg_trgm, Redis, Nginx, Node.js >= 20
+#   - PostgreSQL 14+ with pgvector + pg_trgm, Redis, Nginx, Node.js >= 20
 #   - TLS cert under /etc/ssl/deepconsol/
 #   - /var/lib/deepconsol owned by the user running this script
 #   - <checkout>/.env populated

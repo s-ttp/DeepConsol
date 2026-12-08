@@ -1,6 +1,7 @@
 name: Installer
 
-# End-to-end test of ops/bootstrap.sh on fresh distros (systemd containers).
+# End-to-end test of ops/bootstrap.sh and ops/get.sh on fresh distros
+# (systemd containers).
 # Slow (~5–10 min per distro), so it only runs when the installer changes,
 # or on demand from the Actions tab.
 on:
@@ -26,7 +27,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        distro: [debian12, ubuntu2204, ubuntu2404, alma8, alma9]
+        distro:
+          - debian12
+          - debian13
+          - ubuntu2204
+          - ubuntu2404
+          - ubuntu2604
+          - alma8
+          - alma9
+          - alma10
+          - debian11        # must be refused (too old)
+          - ubuntu2004      # must be refused (too old)
+          - get-ubuntu2404  # one-line installer (ops/get.sh | bash)
     steps:
       - uses: actions/checkout@v4
       - name: Run ops/bootstrap.sh in a fresh ${{ matrix.distro }} container

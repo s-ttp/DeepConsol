@@ -57,9 +57,9 @@ troubleshooting table.
 
 ## Development setup
 
-You need **Node.js ≥ 20**, **PostgreSQL 15 with `pgvector` and `pg_trgm`**, and
+You need **Node.js ≥ 20**, **PostgreSQL 14+ with `pgvector` and `pg_trgm`**, and
 **Redis**. The quickest way to get all of them on a Debian/Ubuntu or RHEL-family
-(8/9) VM is the installer (`./ops/bootstrap.sh`, see the README). For day-to-day development
+(8–10) VM is the installer (`./ops/bootstrap.sh`, see the README). For day-to-day development
 you can then run the services in watch mode instead of through systemd:
 
 ```bash
@@ -97,7 +97,7 @@ npm test
 | `apps/api` | Fastify API, terminal WebSocket gateway (SSH/Telnet), auth, DB migrations |
 | `apps/worker` | Document ingestion: parse → sanitize → chunk → embed |
 | `apps/web` | Next.js UI: workspace and admin console |
-| `ops/` | Installer (`bootstrap.sh`), redeploy (`install.sh`), Nginx and systemd templates |
+| `ops/` | One-line installer (`get.sh`), installer (`bootstrap.sh`), redeploy (`install.sh`), Nginx and systemd templates, installer tests (`test/`) |
 
 The README describes the architecture, the security model and every
 configuration setting.
@@ -147,26 +147,36 @@ request runs [CI](.github/workflows/ci.yml):
 | Build & test | `npm ci`, builds all four workspaces (including the Next.js type check), `npm test` |
 | Shell scripts | `shellcheck` on `ops/*.sh` |
 | Secret scan | `gitleaks` over the full history. Known fake test values are listed in `.gitleaksignore`. |
-| Installer *(only when `ops/` changes)* | Full install with `ops/bootstrap.sh` on 5 distros, see below |
+| Installer *(only when `ops/` changes)* | Full install on 8 distros, the one-line installer, and refusal of 2 too-old releases, see below |
 
 All jobs must pass before merging.
 
 ### Installer tests
 
 Changes to `ops/` also run [`installer.yml`](.github/workflows/installer.yml),
-which installs DeepConsol from scratch with `ops/bootstrap.sh` on **Debian 12,
-Ubuntu 22.04, Ubuntu 24.04, AlmaLinux 8 and AlmaLinux 9**. Each install runs in
-a container with systemd. It then checks:
+which installs DeepConsol from scratch with `ops/bootstrap.sh` on **Debian
+12 and 13, Ubuntu 22.04, 24.04 and 26.04, and AlmaLinux 8, 9 and 10** (standing
+in for the whole RHEL family). Each install runs in a container with systemd. It
+then checks:
 
 - that an admin can log in through nginx over HTTPS;
 - that every service is enabled and running;
-- that Redis requires its password.
+- that Redis (or Valkey) requires its password;
+- that `.env` is mode 600.
+
+Two more kinds of target:
+
+- **`get-ubuntu2404`** pipes `ops/get.sh` into `bash` on a machine without
+  git, the way the README's one-line install does. It clones a git repository
+  made from the files under test, not GitHub.
+- **`debian11`, `ubuntu2004`** must be *refused* in pre-flight, with nothing
+  installed or written.
 
 Run the same test locally (needs Docker with privileged containers, ~2 GB free
 RAM, and 5–10 minutes per distro):
 
 ```bash
-ops/test/installer-test.sh alma9 debian12      # or no arguments for all five
+ops/test/installer-test.sh alma10 debian13     # or no arguments for every target
 DOCKER="sudo docker" ops/test/installer-test.sh alma8
 ```
 
@@ -211,7 +221,7 @@ expect a careful review and include tests.
 - **Installer** (`ops/`).
   - Scripts run with `sudo` on people's servers. They must fail fast, be
     safe to re-run, and never print secrets.
-  - They support two OS families (Debian/Ubuntu and RHEL 8/9). Test changes
+  - They support two OS families (Debian/Ubuntu and RHEL 8–10). Test changes
     on both with `ops/test/installer-test.sh` (see
     [Installer tests](#installer-tests)), or describe how you tested.
 
