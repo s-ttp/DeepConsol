@@ -18,7 +18,7 @@
 
 import type { SanitizeResult, SanitizeSeed } from "@deepconsol/shared/sanitizer";
 
-const KEY = "deepconsol.pseudonyms.v1";
+const STORAGE_ITEM = "deepconsol.pseudonyms.v1";
 
 interface VaultState extends SanitizeSeed {
   /** Chat threads created in this tab (all their placeholders come from this map). */
@@ -30,7 +30,7 @@ const empty = (): VaultState => ({ pseudonymMap: {}, aliases: {}, threads: [] })
 function load(): VaultState {
   if (typeof window === "undefined") return empty();
   try {
-    const raw = sessionStorage.getItem(KEY);
+    const raw = sessionStorage.getItem(STORAGE_ITEM);
     if (!raw) return empty();
     const v = JSON.parse(raw) as Partial<VaultState>;
     return { pseudonymMap: v.pseudonymMap ?? {}, aliases: v.aliases ?? {}, threads: v.threads ?? [] };
@@ -41,7 +41,7 @@ function load(): VaultState {
 
 function save(v: VaultState): void {
   if (typeof window === "undefined") return;
-  try { sessionStorage.setItem(KEY, JSON.stringify(v)); } catch { /* storage full/blocked: keep working unseeded */ }
+  try { sessionStorage.setItem(STORAGE_ITEM, JSON.stringify(v)); } catch { /* storage full/blocked: keep working unseeded */ }
 }
 
 /** Seed for the next sanitize() call. */
@@ -73,5 +73,5 @@ export function vaultCoversThread(threadId: string | null): boolean {
 
 export function vaultClear(): void {
   if (typeof window === "undefined") return;
-  try { sessionStorage.removeItem(KEY); } catch { /* noop */ }
+  try { sessionStorage.removeItem(STORAGE_ITEM); } catch { /* noop */ }
 }
