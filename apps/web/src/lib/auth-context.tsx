@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "./api";
+import { vaultClear } from "./pseudonym-vault";
 
 export interface CurrentUser {
   id: string;
@@ -37,6 +38,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     try { await api.post("/auth/logout"); } catch { /* noop */ }
+    // The placeholder map holds real addresses/hostnames: drop it with the session.
+    vaultClear();
     setUser(null);
     if (typeof window !== "undefined") window.location.href = "/login";
   }, []);

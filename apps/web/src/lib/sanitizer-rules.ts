@@ -19,6 +19,7 @@ import {
   type SanitizerOverlay,
 } from "@deepconsol/shared/sanitizer";
 import { api } from "./api";
+import { vaultRecord, vaultSeed } from "./pseudonym-vault";
 
 let overlay: SanitizerOverlay | undefined;
 
@@ -31,6 +32,13 @@ export async function loadSanitizerOverlay(): Promise<void> {
   }
 }
 
+/**
+ * Sanitize with the admin overlay, continuing this tab's placeholder numbering
+ * (see pseudonym-vault.ts) so the same value always gets the same alias and
+ * copied commands can be restored locally.
+ */
 export function sanitize(input: string, opts: SanitizeOptions = {}): SanitizeResult {
-  return baseSanitize(input, opts, overlay);
+  const result = baseSanitize(input, { seed: vaultSeed(), ...opts }, overlay);
+  vaultRecord(result);
+  return result;
 }

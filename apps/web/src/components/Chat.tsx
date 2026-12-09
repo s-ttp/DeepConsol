@@ -9,10 +9,14 @@ import type {
   RiskAssessment,
 } from "@deepconsol/shared/types";
 import { classifyBlock } from "@deepconsol/shared/risk";
+import { restorePlaceholders, type RestoreResult } from "@deepconsol/shared/placeholders";
+import { DEVICE_VENDOR_LABELS, type DeviceContext } from "@deepconsol/shared/device";
 import { sanitize } from "@/lib/sanitizer-rules";
+import { vaultAddThread, vaultAliases, vaultCoversThread } from "@/lib/pseudonym-vault";
 import { api } from "@/lib/api";
 import ProvenanceBadge from "./ProvenanceBadge";
 import SafeCopyModal from "./SafeCopyModal";
+import Markdown from "./Markdown";
 
 interface ChatMessage {
   id: string;
@@ -25,10 +29,19 @@ export interface ChatHandle {
   appendDraft: (text: string) => void;
 }
 
+/** What the chat may tell the AI about the engineer's active terminal (already sanitized). */
+export interface TerminalContext extends DeviceContext {
+  protocol?: "ssh" | "telnet";
+}
+
 interface Props {
   threadId: string | null;
   onCreateThread: (id: string) => void;
+  /** Context of the active terminal session, or null if none/unknown. */
+  getTerminalContext?: () => TerminalContext | null;
 }
+
+const TERMINAL_CONTEXT_KEY = "deepconsol.chat.terminalContext.v1";
 
 const MODES: ChatMode[] = ["auto", "kb_only", "model_only", "web_grounded"];
 const MODE_LABELS: Record<ChatMode, string> = {
@@ -44,14 +57,22 @@ const MODE_TITLES: Record<ChatMode, string> = {
   web_grounded: "Web grounded — model answer + Google Search (Gemini provider)",
 };
 
-const Chat = forwardRef<ChatHandle, Props>(function Chat({ threadId, onCreateThread }, ref) {
+const Chat = forwardRef<ChatHandle, Props>(function Chat({ threadId, onCreateThread, getTerminalContext }, ref) {
   const [thread, setThread] = useState<string | null>(threadId);
   const [mode, setMode] = useState<ChatMode>("auto");
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState("");
-  const [safeCopy, setSafeCopy] = useState<{ messageId: string; block: string; assessment: RiskAssessment } | null>(null);
+  const [safeCopy, setSafeCopy] = useState<{
+    messageId: string;
+    block: string;
+    assessment: RiskAssessment;
+    restore: RestoreResult | null;
+  } | null>(null);
+  // Opt-in: nothing from the terminal goes to the AI unless the engineer ticks it.
+  const [useTerminalContext, setUseTerminalContext] = useState(false);
+  const [terminalContext, setTerminalContext] = useState<TerminalContext | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [freshAssistantIds, setFreshAssistantIds] = useState<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -71,6 +92,22 @@ const Chat = forwardRef<ChatHandle, Props>(function Chat({ threadId, onCreateThr
   useEffect(() => {
     setThread(threadId);
   }, [threadId]);
+
+  useEffect(() => {
+    try { setUseTerminalContext(localStorage.getItem(TERMINAL_CONTEXT_KEY) === "on"); } catch { /* noop */ }
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem(TERMINAL_CONTEXT_KEY, useTerminalContext ? "on" : "off"); } catch { /* noop */ }
+  }, [useTerminalContext]);
+
+  // Refresh the terminal-context chip while the composer is in use.
+  useEffect(() => {
+    if (!getTerminalContext) return;
+    const tick = (): void => setTerminalContext(getTerminalContext());
+    tick();
+    const t = setInterval(tick, 3000);
+    return () => clearInterval(t);
+  }, [getTerminalContext]);
 
   useEffect(() => {
     if (!thread) {
@@ -109,6 +146,9 @@ const Chat = forwardRef<ChatHandle, Props>(function Chat({ threadId, onCreateThr
   async function ensureThread(): Promise<string> {
     if (thread) return thread;
     const created = await api.post<{ id: string }>("/chat/threads", { mode });
+    // Every placeholder in this thread will come from this tab's map, so copied
+    // commands from its answers can be restored to real values.
+    vaultAddThread(created.id);
     setThread(created.id);
     onCreateThread(created.id);
     return created.id;
@@ -122,7 +162,10 @@ const Chat = forwardRef<ChatHandle, Props>(function Chat({ threadId, onCreateThr
     if (!draft.trim() || streaming) return;
     setError(null);
     const id = await ensureThread();
-    const userText = draft;
+    // Sanitize in the browser (continuing this tab's placeholder numbering) so
+    // real values never leave it; the server sanitizes again as a second layer.
+    const userText = sanitize(draft).sanitized;
+    const ctx = useTerminalContext && getTerminalContext ? getTerminalContext() : null;
     setDraft("");
     setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: "user", content: userText, ts: Date.now() }]);
     setStreaming(true);
@@ -133,7 +176,20 @@ const Chat = forwardRef<ChatHandle, Props>(function Chat({ threadId, onCreateThr
         method: "POST",
         headers: { "content-type": "application/json", accept: "text/event-stream" },
         credentials: "include",
-        body: JSON.stringify({ text: userText, mode }),
+        body: JSON.stringify({
+          text: userText,
+          mode,
+          ...(ctx
+            ? {
+                device_context: {
+                  protocol: ctx.protocol,
+                  vendor: ctx.vendor,
+                  mode: ctx.mode,
+                  recent_commands: ctx.recentCommands,
+                },
+              }
+            : {}),
+        }),
       });
       const ct = res.headers.get("content-type") ?? "";
       if (!ct.includes("text/event-stream")) {
@@ -202,7 +258,10 @@ const Chat = forwardRef<ChatHandle, Props>(function Chat({ threadId, onCreateThr
   }
 
   function openSafeCopy(messageId: string, block: string): void {
-    setSafeCopy({ messageId, block, assessment: classifyBlock(block) });
+    // Restore real values only for threads whose placeholders all came from
+    // this tab's map; elsewhere IP_001 may mean a different address.
+    const restore = vaultCoversThread(thread) ? restorePlaceholders(block, vaultAliases()) : null;
+    setSafeCopy({ messageId, block, assessment: classifyBlock(block), restore });
   }
 
   return (
@@ -277,6 +336,33 @@ const Chat = forwardRef<ChatHandle, Props>(function Chat({ threadId, onCreateThr
             <SendButton disabled={streaming || !draft.trim()} onClick={() => void send()} />
           </div>
         </div>
+        {terminalContext && terminalContext.vendor !== "unknown" && (
+          <label
+            className="mt-1.5 flex cursor-pointer items-center gap-1.5 px-1 text-[11px] text-ink-400"
+            title={[
+              "When ticked, this is sent with your message so suggested commands fit the device",
+              "(sanitized like the rest of your message; usernames and hostnames from the prompt are not sent):",
+              "",
+              `Platform: ${DEVICE_VENDOR_LABELS[terminalContext.vendor]}`,
+              `CLI mode: ${terminalContext.mode}`,
+              ...terminalContext.recentCommands.map((c) => `> ${c.command}${c.error ? `   [error: ${c.error}]` : ""}`),
+            ].join("\n")}
+          >
+            <input
+              type="checkbox"
+              checked={useTerminalContext}
+              onChange={(e) => setUseTerminalContext(e.target.checked)}
+              className="accent-brand-green"
+            />
+            <span>
+              Include terminal context: {DEVICE_VENDOR_LABELS[terminalContext.vendor]}
+              {terminalContext.mode !== "unknown" ? ` · ${terminalContext.mode} mode` : ""}
+              {terminalContext.recentCommands.length > 0
+                ? ` · last ${terminalContext.recentCommands.length} command${terminalContext.recentCommands.length === 1 ? "" : "s"}`
+                : ""}
+            </span>
+          </label>
+        )}
       </div>
 
       {safeCopy && (
@@ -284,6 +370,7 @@ const Chat = forwardRef<ChatHandle, Props>(function Chat({ threadId, onCreateThr
           messageId={safeCopy.messageId}
           block={safeCopy.block}
           assessment={safeCopy.assessment}
+          restore={safeCopy.restore}
           onClose={() => setSafeCopy(null)}
         />
       )}
@@ -425,9 +512,7 @@ function StreamingBubble({ text }: { text: string }) {
               />
             </span>
           </div>
-          {text && (
-            <pre className="whitespace-pre-wrap break-words font-sans text-sm text-ink-100">{text}</pre>
-          )}
+          {text && <Markdown text={text} />}
         </div>
       </div>
     </div>
@@ -448,14 +533,12 @@ function Segment({
     const parts = text.split(/(```[\s\S]*?```)/g);
     return parts.map((p, i) => {
       if (p.startsWith("```")) {
-        const code = p.replace(/^```[a-zA-Z0-9]*\n?/, "").replace(/```$/, "");
+        // No trailing line break: a pasted command block then leaves its last line
+        // at the prompt for the engineer to check and submit.
+        const code = p.replace(/^```[a-zA-Z0-9]*\n?/, "").replace(/```$/, "").replace(/\n+$/, "");
         return <CodeBlock key={i} code={code} onSafeCopy={() => onSafeCopy(messageId, code)} />;
       }
-      return (
-        <pre key={i} className="my-1 whitespace-pre-wrap break-words font-sans text-sm text-ink-100">
-          {p}
-        </pre>
-      );
+      return p.trim() ? <Markdown key={i} text={p} /> : null;
     });
   };
   return (

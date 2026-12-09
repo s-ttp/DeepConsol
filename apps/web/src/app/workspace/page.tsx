@@ -8,7 +8,9 @@ import { sanitize, loadSanitizerOverlay } from "@/lib/sanitizer-rules";
 import ConnectDialog, { type ConnectedSession } from "@/components/ConnectDialog";
 import ContextDrawer, { type Snippet } from "@/components/ContextDrawer";
 import SanitizePreview from "@/components/SanitizePreview";
-import Chat, { type ChatHandle } from "@/components/Chat";
+import Chat, { type ChatHandle, type TerminalContext } from "@/components/Chat";
+import { detectDeviceContext } from "@deepconsol/shared/device";
+import { readTerminalScreen } from "@/lib/terminal-registry";
 import { SettingsModal } from "@/components/SettingsModal";
 import { api } from "@/lib/api";
 
@@ -49,6 +51,33 @@ export default function WorkspacePage() {
   const [chatWidth, setChatWidth] = useState<number>(CHAT_WIDTH_DEFAULT);
   const [resizing, setResizing] = useState(false);
   const chatRef = useRef<ChatHandle | null>(null);
+
+  // The chat asks for the active terminal's context when it sends a message.
+  // Kept in a ref so the callback identity is stable.
+  const activeSessionRef = useRef<{ id: string | null; label: string }>({ id: null, label: "" });
+  useEffect(() => {
+    const s = sessions.find((x) => x.id === activeSessionId);
+    activeSessionRef.current = { id: activeSessionId, label: s?.label ?? "" };
+  }, [sessions, activeSessionId]);
+  const getTerminalContext = useCallback((): TerminalContext | null => {
+    const { id, label } = activeSessionRef.current;
+    const screen = readTerminalScreen(id);
+    if (!screen) return null;
+    const ctx = detectDeviceContext(screen);
+    if (ctx.vendor === "unknown") return null;
+    // Commands and errors can contain addresses: same sanitizer and numbering
+    // as the message itself.
+    const clean = (t: string): string => sanitize(t).sanitized;
+    return {
+      protocol: label.startsWith("telnet") ? "telnet" : label.startsWith("ssh") ? "ssh" : undefined,
+      vendor: ctx.vendor,
+      mode: ctx.mode,
+      recentCommands: ctx.recentCommands.map((c) => ({
+        command: clean(c.command),
+        ...(c.error ? { error: clean(c.error) } : {}),
+      })),
+    };
+  }, []);
 
   // Hydrate the saved chat-panel width once the page mounts.
   useEffect(() => {
@@ -377,7 +406,7 @@ export default function WorkspacePage() {
           className="flex h-full min-h-0 shrink-0 flex-col border-l border-ink-800"
           style={{ width: `${chatWidth}px` }}
         >
-          <Chat ref={chatRef} threadId={threadId} onCreateThread={setThreadId} />
+          <Chat ref={chatRef} threadId={threadId} onCreateThread={setThreadId} getTerminalContext={getTerminalContext} />
         </section>
       </div>
 
