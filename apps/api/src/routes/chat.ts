@@ -13,6 +13,7 @@ import {
   type LlmTurn,
 } from "../services/llm.js";
 import { logger } from "../logger.js";
+import { buildDeviceContextBlock } from "../services/device-context.js";
 
 const ChatMode = z.enum(["auto", "kb_only", "model_only", "web_grounded"]);
 
@@ -33,7 +34,24 @@ const PostMessage = z.object({
     })
     .optional(),
   mode: ChatMode.optional(),
+  // What the browser detected about the engineer's active terminal session
+  // (already sanitized client-side; re-sanitized below).
+  device_context: z
+    .object({
+      protocol: z.enum(["ssh", "telnet"]).optional(),
+      vendor: z.enum([
+        "junos", "cisco-ios", "cisco-iosxr", "cisco-nxos", "arista-eos",
+        "huawei-vrp", "nokia-sros", "linux", "unknown",
+      ]),
+      mode: z.enum(["operational", "user", "privileged", "configuration", "shell", "unknown"]),
+      recent_commands: z
+        .array(z.object({ command: z.string().max(200), error: z.string().max(200).optional() }))
+        .max(5)
+        .default([]),
+    })
+    .optional(),
 });
+
 
 const SYSTEM_PROMPT = `You are DeepConsol, an AI copilot for telecom network engineers.
 
@@ -44,7 +62,8 @@ Operating rules:
 - Vendor-aware (Cisco, Juniper, Nokia, Ericsson, Huawei, Mavenir) but vendor-neutral when scope is unclear — ask which vendor.
 - When KB context is provided, prefer it and cite the chunk markers like [KB:doc_id#pointer]. When you fall back to general knowledge, say so.
 - Always prefer concise, structured answers (Symptoms → Hypotheses → Evidence to gather → Suggested commands → Interpretation → Next steps → Escalation).
-- Sanitize: never echo back IMSI/IMEI/MSISDN/IP literals the user provided — refer to them by the alias they appear under (IMSI_001, IP_001, etc.).`;
+- Sanitize: never echo back IMSI/IMEI/MSISDN/IP literals the user provided — refer to them by the alias they appear under (IMSI_001, IP_001, etc.).
+- Put commands the engineer should run in fenced code blocks, one command per line, with no prompts, comments or prose inside the block. Write aliases exactly as given (IP_001, HOST_002, …) and never invent new ones: DeepConsol swaps them back to the real values when the engineer copies the block.`;
 
 function buildHistory(
   history: Array<{ role: string; content_json: unknown }>
@@ -130,6 +149,7 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
       thread_id: id,
       mode,
       attached: body.attached_snippets?.length ?? 0,
+      device_vendor: body.device_context?.vendor ?? null,
     });
 
     const { rows: history } = await query<{ role: string; content_json: unknown }>(
@@ -210,9 +230,14 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     // Drop the trailing user row (just inserted) — streamChat tacks userText on
     // as the final turn itself.
     const historyForLlm = buildHistory(history.slice(0, -1));
+    const deviceBlock = buildDeviceContextBlock(
+      body.device_context,
+      (t) => sanitize(t, {}, sanitizerOverlay).sanitized
+    );
+    const question = deviceBlock ? `${deviceBlock}\n\nUser question:\n${userText}` : userText;
     const finalUser = kbBlock
-      ? `Relevant KB context (use and cite if helpful):\n\n${kbBlock}\n\nUser question:\n${userText}`
-      : userText;
+      ? `Relevant KB context (use and cite if helpful):\n\n${kbBlock}\n\n${deviceBlock ? `${deviceBlock}\n\n` : ""}User question:\n${userText}`
+      : question;
 
     let aggregated = "";
     let webChunks: Array<{ uri: string; title?: string }> = [];

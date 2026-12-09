@@ -19,13 +19,34 @@
 export interface SanitizeOptions {
   pseudonymize?: boolean;
   preservePartialIp?: boolean;
+  /**
+   * Continue an earlier run's numbering: values already in the seed keep their
+   * alias, new values get the next free number per prefix. Pass the previous
+   * result's `pseudonymMap` and `aliases` (see `SanitizeSeed`).
+   */
+  seed?: SanitizeSeed;
+}
+
+/** Placeholder state carried between sanitize() calls (client-side only). */
+export interface SanitizeSeed {
+  /** "<rule>:<normalized value>" → alias, as returned in `pseudonymMap`. */
+  pseudonymMap: Record<string, string>;
+  /** alias → original value (first spelling seen), as returned in `aliases`. */
+  aliases: Record<string, string>;
 }
 
 export interface SanitizeResult {
   sanitized: string;
   redactions: number;
   pseudonymizations: number;
+  /** "<rule>:<normalized value>" → alias. Includes the seed's entries. */
   pseudonymMap: Record<string, string>;
+  /**
+   * alias → original value, for restoring real values locally (e.g. when the
+   * engineer copies a suggested command). Includes the seed's entries.
+   * SENSITIVE: never send this to the server or the AI provider.
+   */
+  aliases: Record<string, string>;
 }
 
 export type RuleCategory = "strip" | "pseudonymize";
@@ -142,6 +163,9 @@ const PRIVATE_RANGES = [
 const PSEUDONYMIZABLE_HOSTNAME = /\b((?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+(?:com|net|org|io|co|local|internal|corp|lan|private|gov|edu|info|telco|telecom))\b/g;
 
 /** Public catalog of every built-in rule, for the admin toggle UI. */
+/** Alias prefixes the built-in rules produce (IP_001, IMSI_002, HOST_003, …). */
+export const BUILTIN_ALIAS_PREFIXES: string[] = [...PSEUDO_RULES.map((r) => r.prefix), "HOST"];
+
 export const BUILTIN_RULES: BuiltinRuleMeta[] = [
   ...STRIP_RULES.map((r) => ({ name: r.name, category: "strip" as const, description: r.description })),
   ...PSEUDO_RULES.map((r) => ({ name: r.name, category: "pseudonymize" as const, description: r.description })),
@@ -246,13 +270,28 @@ export function sanitize(
     }
   }
 
-  const pseudonymMap: Record<string, string> = {};
+  const pseudonymMap: Record<string, string> = { ...(opts.seed?.pseudonymMap ?? {}) };
+  const aliases: Record<string, string> = { ...(opts.seed?.aliases ?? {}) };
   let pseudonymizations = 0;
+  // Next number per alias prefix, continuing after any seeded aliases so a new
+  // value never reuses a number already handed out.
+  const lastNumber: Record<string, number> = {};
+  for (const alias of Object.values(pseudonymMap)) {
+    const m = /^(.+)_(\d+)$/.exec(alias);
+    if (m) lastNumber[m[1]] = Math.max(lastNumber[m[1]] ?? 0, Number(m[2]));
+  }
+  const nextAlias = (prefix: string, key: string, original: string): string => {
+    lastNumber[prefix] = (lastNumber[prefix] ?? 0) + 1;
+    const alias = pseudonymForCounter(prefix, lastNumber[prefix]);
+    pseudonymMap[key] = alias;
+    aliases[alias] = original;
+    pseudonymizations += 1;
+    return alias;
+  };
 
   if (pseudonymize) {
     for (const rule of PSEUDO_RULES) {
       if (disabled.has(rule.name)) continue;
-      const counters: Record<string, number> = {};
       work = work.replace(rule.pattern, (match: string, captured: unknown) => {
         // Every pattern wraps the value in capture group 1. Guard anyway: if a
         // pattern had no group, the 2nd callback arg would be the numeric match
@@ -271,24 +310,15 @@ export function sanitize(
         if (pseudonymMap[key]) {
           return match.replace(value, pseudonymMap[key]);
         }
-        counters[rule.name] = (counters[rule.name] ?? 0) + 1;
-        const alias = pseudonymForCounter(rule.prefix, counters[rule.name]);
-        pseudonymMap[key] = alias;
-        pseudonymizations += 1;
-        return match.replace(value, alias);
+        return match.replace(value, nextAlias(rule.prefix, key, value));
       });
     }
 
     if (!disabled.has(HOSTNAME_RULE.name)) {
-      let hostCounter = 0;
       work = work.replace(PSEUDONYMIZABLE_HOSTNAME, (match) => {
         const key = `host:${match.toLowerCase()}`;
         if (pseudonymMap[key]) return pseudonymMap[key];
-        hostCounter += 1;
-        const alias = pseudonymForCounter("HOST", hostCounter);
-        pseudonymMap[key] = alias;
-        pseudonymizations += 1;
-        return alias;
+        return nextAlias("HOST", key, match);
       });
     }
 
@@ -297,15 +327,10 @@ export function sanitize(
       const re = compileCustom(rule);
       if (!re) continue;
       const prefix = aliasToken(rule.alias_prefix ?? rule.label, "CUSTOM");
-      let counter = 0;
       work = work.replace(re, (match) => {
         const key = `custom:${rule.id}:${match.toLowerCase()}`;
         if (pseudonymMap[key]) return pseudonymMap[key];
-        counter += 1;
-        const alias = pseudonymForCounter(prefix, counter);
-        pseudonymMap[key] = alias;
-        pseudonymizations += 1;
-        return alias;
+        return nextAlias(prefix, key, match);
       });
     }
   }
@@ -315,6 +340,7 @@ export function sanitize(
     redactions,
     pseudonymizations,
     pseudonymMap,
+    aliases,
   };
 }
 

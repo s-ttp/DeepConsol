@@ -22,3 +22,5 @@ fa09554c2c2516afb5aef256fb18f326ab2e2f15:packages/shared/test/sanitizer.test.mjs
 fa09554c2c2516afb5aef256fb18f326ab2e2f15:packages/shared/test/sanitizer.test.mjs:generic-api-key:25
 # packages/shared/test/sanitizer.test.mjs:26 generic-api-key — fake: 9f8e7d6c5b4a3f2e1d0c…
 fa09554c2c2516afb5aef256fb18f326ab2e2f15:packages/shared/test/sanitizer.test.mjs:generic-api-key:26
+# apps/web/src/lib/pseudonym-vault.ts:21 generic-api-key — not a secret: the sessionStorage item name "deepconsol.pseudonyms.v1" (constant renamed in the next commit)
+790dc9f495d2e9c31f8a51779bd7714446930d3c:apps/web/src/lib/pseudonym-vault.ts:generic-api-key:21

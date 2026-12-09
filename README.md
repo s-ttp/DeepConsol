@@ -118,6 +118,11 @@ DeepConsol puts the AI next to the terminal, and inside your controls.
   environment, and a separate IV and authentication tag for every row.
 - **Risk-gated copy.** AI command output is classified automatically
   (low/medium/high/critical); high and critical require typing `I UNDERSTAND`.
+  Copying puts the **real** addresses and hostnames back in place of `IP_001`,
+  `HOST_002`, … using a map that never leaves your browser.
+- **Safe paste into the CLI.** Multi-line pastes ask first and can run line by
+  line, stopping when the device reports an error. Look-alike characters
+  (non-breaking spaces, smart quotes, tabs) are cleaned before they reach the device.
 - **Full audit trail.** Auth, users/groups, credentials, terminal sessions,
   document lifecycle, RAG queries, chat and safe-copy, with redacted metadata
   only.
@@ -590,10 +595,15 @@ interesting output, right-click, and either **Send to Chat** (opens a
 sanitization preview you can edit before it enters the composer) or **Pin to
 Context Drawer** (stages it, sanitized, for later). In chat you pick a **mode**
 (see below), optionally fold in pinned snippets, and ask. The answer comes back
-tagged with its **provenance** (KB / general model / web) and **citations**. If
-the model suggests commands, copying them to your clipboard goes through the
-**Review & Copy** risk modal. At no point does un-previewed terminal output or an
-un-reviewed command move between the human and the model automatically.
+tagged with its **provenance** (KB / general model / web) and **citations**,
+rendered as formatted text (headings, lists, tables). If the model suggests
+commands, copying them to your clipboard goes through the **Review & Copy** risk
+modal, which also restores the real values behind placeholders such as `IP_001`
+(see [Placeholders and copying](#placeholders-and-copying)). Pasting into the
+terminal asks first for multi-line text (see [Pasting into the
+terminal](#pasting-into-the-terminal)). At no point does un-previewed terminal
+output or an un-reviewed command move between the human and the model
+automatically; the optional **terminal context** is off until you tick it.
 
 The chat panel width is draggable and persisted; snippets persist across drawer
 toggles and tab refreshes within a session.
@@ -701,7 +711,8 @@ DeepConsol's security controls at a glance. Each one is explained in more detail
 | **Data sent to AI** | Two-pass sanitizer: secrets **redacted**, subscriber and network identifiers **pseudonymized** (IMSI, MSISDN, IMEI, ICCID, SUPI/GUTI, PLMN/TAC/APN, cell IDs, IPs, MACs, hostnames…) | Admin: toggle each rule, add custom rules |
 | | Editable sanitization **preview** before terminal text enters chat | Engineer (per message) |
 | | Knowledge-base documents sanitized **before indexing** | Same filter settings as chat |
-| | No automatic terminal → AI path | Fixed by design |
+| | No automatic terminal → AI path. **Terminal context** (platform, CLI mode, last few commands and their errors, sanitized) is sent only while the engineer ticks *Include terminal context* | Engineer (checkbox, off by default) |
+| | Placeholders are numbered **in the browser**; the map back to real values stays in the browser tab (cleared on logout) and is used only to restore values when copying | Fixed by design |
 | **AI output** | Command **risk classification** (low / medium / high / critical) with typed `I UNDERSTAND` for high and critical | Fixed rules |
 | | AI can't execute anything; it only suggests | Fixed by design |
 | **Access** | Roles: `engineer` / `admin`. Admin console is admin-only. | Admin (Users) |
@@ -731,6 +742,7 @@ see is what the server enforces.
 | Terminal → **Send to Chat** | Browser | Shows a preview with redaction/pseudonymization counts; you can edit the text before it goes into the composer |
 | Terminal → **Pin to Drawer** | Browser | Snippets are sanitized before they appear in the drawer |
 | Terminal → **Copy Sanitized** | Browser | Copies the sanitized text to the clipboard (e.g. for tickets or email) |
+| **Chat composer** (typed text, terminal context) | Browser | Sanitized before sending, so real values don't leave the browser at all |
 | **Every chat message** (typed text and attached snippets) | Server | Re-sanitized before retrieval, the AI call, web grounding and storage. **The server never trusts the browser's pass.** |
 | **Document ingestion** | Worker | Every page, slide or sheet is sanitized before chunking and embedding, so secrets never enter the knowledge base |
 
@@ -740,6 +752,25 @@ see is what the server enforces.
 - **Pseudonymize:** the value is replaced by an **alias** such as `IMSI_001`,
   so the AI can still reason about it ("the same IMSI appears in both
   traces") without seeing the real value.
+
+### Placeholders and copying
+
+Aliases are numbered **once per browser tab**: the same address is `IP_001` in
+every message, drawer snippet and terminal-context line, and a new address gets
+the next free number. The browser keeps the map from alias to real value in
+`sessionStorage` (this tab only; deleted on logout or when the tab closes). It
+is never sent to the server or the AI provider.
+
+When you copy an AI-suggested command, **Review & Copy** swaps the aliases back
+to the real values and lists every substitution (`IP_001 → 203.0.113.7`). The
+audit record still gets only the sanitized block. Restoring is refused, with a
+warning, when it can't be trusted:
+
+- **Unknown alias** (for example the AI invented `IP_009`): left as is and named
+  in the dialog, so you replace it yourself.
+- **Redacted secrets** (`[REDACTED]`): can't be restored; the dialog says so.
+- **Conversation from another tab or session:** its numbers may mean different
+  values, so nothing is restored.
 
 ### Built-in rules (35)
 
@@ -943,8 +974,36 @@ until you explicitly insert it and send.
   actions above.
 - **Review & Copy.** Copying AI-suggested commands to the clipboard goes
   through a risk-classified confirmation; high and critical blocks require
-  typing `I UNDERSTAND`. See
-  [Command risk classification](#command-risk-classification) for the full rules.
+  typing `I UNDERSTAND`, and placeholders are restored to real values. See
+  [Command risk classification](#command-risk-classification) and
+  [Placeholders and copying](#placeholders-and-copying).
+- **Terminal context (opt-in).** Under the chat composer, *Include terminal
+  context* shows what DeepConsol detected in the active session: platform
+  (Junos, IOS/IOS-XE, IOS XR, NX-OS, EOS, VRP, SR OS, Linux), CLI mode, and the
+  last few commands with any error they produced. When ticked, this is sent
+  with your message (sanitized; the prompt's username and hostname are not) so
+  the AI suggests commands that fit the device and the login's permissions.
+  Hover over it to see exactly what will be sent.
+
+### Pasting into the terminal
+
+Pasted text is cleaned before it reaches the device: non-breaking spaces,
+"smart" quotes, typographic dashes, invisible characters and trailing spaces
+are replaced, and tabs become spaces (on network CLIs a tab triggers command
+completion). A short notice says what was changed.
+
+A paste with **several lines** opens a dialog first:
+
+- **Send line by line** (default): sends one line, waits until the device shows
+  its prompt again, then sends the next. If the device reports an error
+  (`syntax error`, `% Invalid input`, `Unrecognized command`, …) it pauses with
+  **Send next line** / **Stop**. If no prompt appears within 20 s (paging with
+  `---(more)---`, a long command) it pauses too.
+- **Paste all at once**: the classic behaviour.
+
+Without a final line break, the last line is typed but not submitted, so you
+can check it and press Enter yourself. Command blocks copied from chat end
+without one.
 
 ---
 

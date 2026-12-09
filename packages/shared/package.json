@@ -10,7 +10,10 @@
     "./sanitizer": "./dist/sanitizer.js",
     "./risk": "./dist/risk.js",
     "./playbooks": "./dist/playbooks.js",
-    "./types": "./dist/types.js"
+    "./types": "./dist/types.js",
+    "./placeholders": "./dist/placeholders.js",
+    "./paste": "./dist/paste.js",
+    "./device": "./dist/device.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
